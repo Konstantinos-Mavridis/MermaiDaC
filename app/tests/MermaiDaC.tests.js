@@ -1,0 +1,1607 @@
+/* Copyright (C) 2026 Konstantinos Mavridis - SPDX-License-Identifier: AGPL-3.0-only
+
+   Regression tests for the built page, run by app/test-MermaiDaC.bat.
+
+   The runner puts this script into the page ahead of the editor's own, once per step. The tests
+   use the editor as a person does: they type, click and read what the page shows. Only what
+   leaves the page is replaced: downloads, the clipboard and the file pickers.
+
+   test(name, options, step, step, ...)   Each test starts in a fresh page with nothing saved.
+                                          The page is reloaded between steps.
+     options.saved    the draft and settings found in the browser (an object, or raw text)
+     options.before   runs ahead of the editor, to change what it finds
+   A step is an async function. It calls check(name, fn) for each thing it checks, so that one
+   failure doesn't hide the others. */
+(() => {
+  'use strict';
+  const STORAGE_KEY = 'mermaid_studio_state_v2';
+  const tests = [];
+  const test = (name, options, ...steps) => tests.push({ name, options, steps });
+
+  /* ============================================================
+     HELPERS
+     ============================================================ */
+  const $ = (id) => document.getElementById(id);
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const squeeze = (text) => text.replace(/\s+/g, '');
+  const show = (v) => { const s = typeof v === 'string' ? `"${v}"` : JSON.stringify(v); return s && s.length > 300 ? s.slice(0, 300) + '...' : s; };
+  function ok(value, what) { if (!value) throw new Error(what); }
+  function equal(actual, expected, what) {
+    if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`${what} is ${show(actual)}, not ${show(expected)}`);
+  }
+  async function until(fn, what, ms = 20000) {
+    const end = performance.now() + ms;
+    for (;;) {
+      const value = fn();
+      if (value) return value;
+      if (performance.now() > end) throw new Error(`waited ${ms / 1000} s for ${what}`);
+      await wait(10);
+    }
+  }
+
+  const source = () => $('code').value;
+  const drawing = () => $('output').querySelector('svg');
+  const drawn = (text) => !!drawing() && squeeze(drawing().textContent).includes(squeeze(text));
+  const liveState = () => $('live').dataset.state;
+  const isSettled = () => ['ok', 'error', 'idle'].includes(liveState());
+  const panel = () => ($('problem').hidden ? null : `${$('problem-title').textContent}: ${$('problem-body').textContent}`);
+  const toasts = () => [...document.querySelectorAll('#toasts .toast')].map((t) => t.textContent);
+  const clearToasts = () => document.querySelectorAll('#toasts .toast').forEach((t) => t.remove());
+  const isOpen = (id) => !$(id).hidden;
+  const command = (id) => document.querySelector(`[data-cmd="${id}"]`).click();
+  const choose = (group, value) => document.querySelector(`#${group} [data-value="${value}"]`).click();
+  const chosen = (group) => document.querySelector(`#${group} [aria-checked="true"]`).dataset.value;
+  const saved = () => JSON.parse(localStorage.getItem(STORAGE_KEY));
+
+  const ready = () => until(isSettled, 'the first render');
+  // Does something that makes the editor render, and waits for the result of exactly that.
+  async function rendered(act) {
+    $('live').dataset.state = 'awaited';
+    await act();
+    await until(isSettled, 'the render');
+  }
+  // Choosing what is chosen already does nothing, so there is no render to wait for.
+  const pick = async (group, value) => { if (chosen(group) !== value) await rendered(() => choose(group, value)); };
+  function enter(text) {
+    $('code').value = text;
+    $('code').dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  const type = (text) => rendered(() => enter(text));
+  const press = (key, target = window) => target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+
+  function expectLive(what = 'the diagram') {
+    ok(liveState() === 'ok', `${what} did not draw: ${panel()}`);
+    equal(panel(), null, `the problem panel for ${what}`);
+    ok(drawing() && drawing().getBoundingClientRect().width > 0, `${what} drew nothing`);
+    ok(!isOpen('stale') && !isOpen('canvas-error') && !isOpen('canvas-empty'), `${what} still has a message over it`);
+  }
+  // What was drawn, without the render's own number in its ids.
+  const markup = () => drawing().outerHTML.replace(/\bms-\d+/g, 'ms');
+  const paints = (svg) => {
+    const found = new Set();
+    for (const el of svg.querySelectorAll('rect, path, circle, ellipse, polygon, line, text')) {
+      const style = getComputedStyle(el);
+      // Gradients go by the ids of the render they are in.
+      for (const c of [style.fill, style.stroke]) if (c && c !== 'none' && c !== 'rgba(0, 0, 0, 0)') found.add(c.startsWith('url(') ? 'gradient' : c);
+    }
+    return [...found].sort();
+  };
+
+  /* ---------- What leaves the page ---------- */
+  const outbox = [];       // downloads and clipboard writes, as { name, type, blob }
+  function catchOutput() {
+    const click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      if (!this.hasAttribute('download')) { click.call(this); return; }
+      const name = this.download;
+      outbox.push(fetch(this.href).then((r) => r.blob()).then((blob) => ({ name, type: blob.type, blob })));
+    };
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async (text) => { outbox.push({ name: 'clipboard', type: 'text/plain', blob: new Blob([text]) }); },
+      write: async ([item]) => {
+        const [kind] = item.types;
+        const blob = await item.getType(kind);
+        outbox.push({ name: 'clipboard', type: kind, blob });
+      }
+    } });
+  }
+  async function output(act, what) {
+    outbox.length = 0;
+    clearToasts();
+    await act();
+    await until(() => outbox.length || document.querySelector('#toasts .toast.error'), what);
+    if (!outbox.length) throw new Error(`${what} failed: ${toasts().join(' / ')}`);
+    const item = await outbox[0];
+    return { ...item, text: /image\/png/.test(item.type) ? '' : await item.blob.text() };
+  }
+  async function pngSize(blob) {
+    const bytes = new DataView(await blob.arrayBuffer());
+    equal([bytes.getUint32(0), bytes.getUint32(4)], [0x89504e47, 0x0d0a1a0a], 'the start of the PNG');
+    return [bytes.getUint32(16), bytes.getUint32(20)];
+  }
+  async function pixels(blob) {
+    const image = await createImageBitmap(blob);
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    return context.getImageData(0, 0, image.width, image.height).data;
+  }
+  function parseSvg(text, what) {
+    const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+    ok(!doc.querySelector('parsererror'), `${what} is not well-formed XML`);
+    equal(doc.documentElement.localName, 'svg', `the root of ${what}`);
+    return doc.documentElement;
+  }
+
+  function paste(text, from = 0, to = source().length) {
+    $('code').focus();
+    $('code').setSelectionRange(from, to);
+    const data = new DataTransfer();
+    data.setData('text/plain', text);
+    const event = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true });
+    $('code').dispatchEvent(event);
+    return event.defaultPrevented;
+  }
+  function giveFile(name, content) {
+    const data = new DataTransfer();
+    data.items.add(new File([content], name));
+    $('file-input').files = data.files;
+    $('file-input').dispatchEvent(new Event('change'));
+  }
+
+  const SMALL = 'flowchart LR\n  A1[Alpha] --> B1[Beta]';
+  const flow = (label) => `flowchart LR\n  A1[${label}] --> B1[Beta]`;
+  const big = (label, n = 250) => `flowchart LR\n  Z1[${label}]\n` + Array.from({ length: n }, (_, i) => `  N${i} --> N${i + 1}`).join('\n');
+  const THEMES = {
+    light: ['default', 'classic', 'neo', 'redux', 'redux-color', 'forest', 'neutral', 'base'],
+    dark: ['dark', 'classic-dark', 'neo-dark', 'redux-dark', 'redux-dark-color']
+  };
+  const setTheme = (id) => document.querySelector(`#theme-grid [data-theme="${id}"]`).click();
+  const uiMode = () => document.documentElement.dataset.uiTheme;
+
+  /* ============================================================
+     TEMPLATES AND DIAGRAM TYPES
+     ============================================================ */
+  // Every template: the type the editor must name, and a label its drawing must show.
+  const TEMPLATES = {
+    'flowchart': ['Flowchart', 'Core Orchestrator'],
+    'icons-math': ['Flowchart', 'Checkout'],
+    'layout-elk': ['Flowchart', 'Event queue'],
+    'layout-grid': ['Flowchart', 'Billing DB'],
+    'sketch': ['Flowchart', 'Build it'],
+    'swimlane': ['Swimlane', 'Investigate'],
+    'sequence': ['Sequence', 'Resource API'],
+    'zenuml': ['ZenUML', 'OrderService'],
+    'state': ['State', 'PendingPayment'],
+    'journey': ['User journey', 'Show QR code'],
+    'usecase': ['Use case', 'Browse catalogue'],
+    'agentflow': ['Agent flow', 'Post review'],
+    'class': ['Class', 'AggregateRoot'],
+    'er': ['ER', 'ORGANIZATION'],
+    'requirement': ['Requirement', 'SSO enforces MFA.'],
+    'c4': ['C4', 'Single-page app'],
+    'architecture': ['Architecture', 'Object Storage'],
+    'block': ['Block', 'API gateway'],
+    'packet': ['Packet', 'Sequence number'],
+    'json': ['JSON', 'Ada Lovelace'],
+    'yaml': ['YAML', 'LOG_LEVEL'],
+    'mindmap': ['Mindmap', 'Circuit Breakers'],
+    'layout-tidy': ['Mindmap', 'Interviews'],
+    'tree': ['Tree view', 'build-MermaiDaC.bat'],
+    'treemap': ['Treemap', 'Salaries'],
+    'gantt': ['Gantt', 'Streaming Engine'],
+    'timeline': ['Timeline', 'Public launch'],
+    'kanban': ['Kanban', 'Pan & zoom viewport'],
+    'gitgraph': ['Git graph', 'fix-foreignobj'],
+    'eventmodeling': ['Event model', 'ItemAdded'],
+    'pie': ['Pie', 'Feature requests'],
+    'xychart': ['XY chart', 'API Throughput & P95 Latency'],
+    'quadrant': ['Quadrant', 'Command Palette'],
+    'sankey': ['Sankey', 'Emergency fund'],
+    'radar': ['Radar', 'Writing'],
+    'venn': ['Venn', 'Email + chat'],
+    'wardley': ['Wardley map', 'Hot water'],
+    'cynefin': ['Cynefin', 'Page on-call now'],
+    'ishikawa': ['Ishikawa', 'Undersized database'],
+    'railroad': ['Railroad', 'digit']
+  };
+  const cards = () => [...document.querySelectorAll('#tpl-grid .tpl')];
+  async function openTemplate(id) {
+    $('btn-templates').click();
+    await rendered(() => document.querySelector(`#tpl-grid [data-tpl="${id}"]`).click());
+  }
+
+  for (const mode of ['dark', 'light']) {
+    test(`Templates: all 40, ${mode} mode`, { saved: { uiTheme: mode } }, async (check) => {
+      await ready();
+      const previews = new Map();
+      await check('the gallery has the templates in this list, with previews', async () => {
+        $('btn-templates').click();
+        equal(cards().map((c) => c.dataset.tpl).sort(), Object.keys(TEMPLATES).sort(), 'the gallery');
+        equal(cards().length, 40, 'the number of templates');
+        await until(() => !document.querySelector('#tpl-grid .is-loading'), 'the previews', 60000);
+        for (const card of cards()) {
+          const svg = card.querySelector('.tpl-thumb svg[viewBox]');
+          if (svg) previews.set(card.dataset.tpl, paints(svg));
+        }
+        $('tpl-close').click();
+      });
+      for (const [id, [label, text]] of Object.entries(TEMPLATES)) {
+        await check(id, async () => {
+          await openTemplate(id);
+          expectLive(id);
+          equal($('type-chip').textContent, label, 'the diagram type');
+          equal($('doc-name').textContent, id + '.mmd', 'the file name');
+          ok(drawn(text), `the drawing doesn't show "${text}"`);
+          ok(!/fa:fa-|\$\$|undefined|NaN/.test(drawing().textContent), 'the drawing shows raw markup');
+          equal(previews.get(id), paints(drawing()), 'the list of colours in the preview');
+          const svg = await output(() => command('export.svg'), 'the SVG export');
+          ok(squeeze(parseSvg(svg.text, 'the SVG').textContent).includes(squeeze(text)), `the SVG doesn't have "${text}"`);
+          const png = await output(() => command('export.png'), 'the PNG export');
+          equal((await pngSize(png.blob)).join(' \u00d7 '), $('ex-png-meta').textContent, 'the size of the PNG');
+          ok(new Set(new Uint32Array((await pixels(png.blob)).buffer)).size > 2, 'the PNG is blank');
+        });
+      }
+    });
+  }
+
+  test('Example: fits beside the editor', {}, async (check) => {
+    const zoom = () => parseInt($('zoom-label').textContent, 10);
+    const larger = async (what) => {
+      expectLive(what);
+      const [text, size] = [source(), zoom()];
+      const turned = text.replace(/^flowchart TB/, 'flowchart LR');
+      ok(turned !== text, `${what} does not go from top to bottom`);
+      await type(turned);
+      const across = zoom();
+      await type(text);   // as it was, so the template opens without asking
+      ok(size > across, `${what} is at ${size}%, and at ${across}% from left to right`);
+    };
+    await ready();
+    await check('the example is larger than from left to right', () => larger('the example'));
+    await check('so is its template', async () => { await openTemplate('flowchart'); await larger('the template'); });
+  });
+
+  test('Templates: pills and filter', {}, async (check) => {
+    await ready();
+    $('btn-templates').click();
+    const pills = [...$('tpl-pills').children];
+    const count = (pill) => Number(pill.lastElementChild.textContent);
+    await check('the families add up to All', () => equal(pills.slice(1).reduce((n, p) => n + count(p), 0), count(pills[0]), 'the total'));
+    for (const pill of pills) {
+      await check(pill.dataset.family, () => {
+        pill.click();
+        equal(cards().length, count(pill), 'the number of templates shown');
+        equal(pills.filter((p) => p.getAttribute('aria-checked') === 'true').map((p) => p.dataset.family), [pill.dataset.family], 'the chosen pill');
+      });
+    }
+    await check('the filter works within a family', () => {
+      pills.find((p) => p.dataset.family === 'Charts').click();
+      const filter = (text) => { $('tpl-search').value = text; $('tpl-search').dispatchEvent(new Event('input', { bubbles: true })); };
+      filter('sankey');
+      equal(cards().map((c) => c.dataset.tpl), ['sankey'], 'the match');
+      filter('json');
+      ok($('tpl-grid').textContent.includes('No templates in Charts match'), 'nothing says that no template matches');
+    });
+    await check('it opens on All again', () => {
+      $('tpl-close').click();
+      $('btn-templates').click();
+      equal(cards().length, 40, 'the number of templates shown');
+    });
+  });
+
+  /* ============================================================
+     THEMES, LOOKS AND LAYOUTS
+     ============================================================ */
+  const SAMPLES = {
+    flowchart: 'flowchart LR\n  subgraph S1[Group]\n    A1[Alpha] --> B1{Beta}\n  end\n  B1 -->|yes| C1[(Gamma)]',
+    sequence: 'sequenceDiagram\n  Alpha->>Beta: hello\n  Note over Beta: Gamma',
+    class: 'classDiagram\n  class Alpha {\n    +int size\n  }\n  Alpha <|-- Beta\n  Beta --> Gamma',
+    gantt: 'gantt\n  dateFormat YYYY-MM-DD\n  section Alpha\n    Beta :active, b1, 2026-01-01, 5d\n    Gamma :crit, after b1, 3d',
+    mindmap: 'mindmap\n  root((Alpha))\n    Beta\n    Gamma'
+  };
+  const showsAll = () => { for (const t of ['Alpha', 'Beta', 'Gamma']) ok(drawn(t), `the drawing doesn't show "${t}"`); };
+
+  for (const mode of ['dark', 'light']) {
+    test(`Themes: every ${mode} theme`, { saved: { uiTheme: mode } }, async (check) => {
+      await ready();
+      await check('only themes for this mode are offered', () =>
+        equal([...$('theme-grid').children].filter((b) => !b.hidden).map((b) => b.dataset.theme).sort(), [...THEMES[mode]].sort(), 'the themes'));
+      for (const [kind, text] of Object.entries(SAMPLES)) {
+        await type(text);
+        const looks = new Map();
+        for (const id of THEMES[mode]) {
+          await check(`${kind} in ${id}`, async () => {
+            await rendered(() => setTheme(id));
+            expectLive(kind);
+            showsAll();
+            equal([...$('theme-grid').children].filter((b) => b.getAttribute('aria-checked') === 'true').map((b) => b.dataset.theme), [id], 'the chosen theme');
+            const same = looks.get(markup());
+            // Some themes share their design for other diagrams, such as Neo and Redux for Gantt.
+            ok(!same || kind !== 'flowchart', `it looks the same as ${same}`);
+            looks.set(markup(), id);
+          });
+        }
+        await check(`${kind}: the theme matters`, () => ok(looks.size > 1, 'it looks the same in all of them'));
+      }
+    });
+  }
+
+  test('Themes: light and dark', { saved: { uiTheme: 'dark' } }, async (check) => {
+    await ready();
+    await type(SAMPLES.flowchart);
+    const toggle = () => rendered(() => $('btn-theme').click());
+    await rendered(() => setTheme('neo-dark'));
+    const dark = markup();
+    await toggle();
+    await check('the interface, canvas and diagram all turn light', () => {
+      equal([uiMode(), $('canvas').dataset.backdrop], ['light', 'light'], 'the mode');
+      ok(markup() !== dark, 'the diagram is still dark');
+    });
+    await rendered(() => setTheme('forest'));
+    const light = markup();
+    await check('each mode remembers its theme', async () => {
+      await toggle();
+      equal(markup() === dark, true, 'being the dark diagram again');
+      await toggle();
+      equal(markup() === light, true, 'being the light diagram again');
+    });
+    await check('a theme in the source wins, and the canvas follows it', async () => {
+      await type('---\nconfig:\n  theme: dark\n---\n' + SAMPLES.flowchart);
+      expectLive();
+      equal([uiMode(), $('canvas').dataset.backdrop], ['light', 'dark'], 'the mode');
+    });
+    await check('the command palette offers and switches themes', async () => {
+      await type(SAMPLES.flowchart);
+      $('cmd-btn').click();
+      $('cmd-input').value = 'Theme: Neutral';
+      $('cmd-input').dispatchEvent(new Event('input', { bubbles: true }));
+      await rendered(() => document.querySelector('#cmd-list .cmd').click());
+      equal($('style-name').textContent, 'Neutral', 'the theme');
+      expectLive();
+    });
+  });
+
+  test('Layouts: six engines in both looks', {}, async (check) => {
+    await ready();
+    const engines = ['layered', 'compass', 'swimlane', 'elk', 'grid', 'tidy-tree'];
+    await check('the editor offers these engines', () =>
+      equal([...$('seg-engine').children].map((b) => b.dataset.value).sort(), [...engines].sort(), 'the layouts'));
+    for (const kind of ['flowchart', 'mindmap', 'class']) {
+      await type(SAMPLES[kind]);
+      for (const look of ['classic', 'handDrawn']) {
+        await pick('seg-look', look);
+        for (const engine of engines) {
+          await check(`${kind}, ${engine}, ${look}`, async () => {
+            await pick('seg-engine', engine);
+            ok(liveState() === 'ok', `it did not draw: ${panel()}`);
+            showsAll();
+          });
+        }
+      }
+    }
+    await check('the look and the layout change the drawing', async () => {
+      await type(SAMPLES.flowchart);
+      const views = new Set();
+      for (const [look, engine] of [['classic', 'layered'], ['classic', 'elk'], ['handDrawn', 'layered']]) {
+        await pick('seg-look', look);
+        await pick('seg-engine', engine);
+        views.add(markup());
+      }
+      equal(views.size, 3, 'the number of different drawings');
+    });
+  });
+
+  test('Labels: HTML, icons and maths', {}, async (check) => {
+    await ready();
+    await check('icons and formulas are drawn, not written', async () => {
+      await type('flowchart LR\n  A1["fa:fa-car Car"] --> B1@{ icon: "mdi:home", form: "square", label: "Home" }\n  B1 --> C1["$$E = mc^2$$"]');
+      expectLive();
+      ok(!/fa:fa-|\$\$/.test(drawing().textContent), 'the drawing shows raw markup');
+    });
+    await check('HTML labels draw, and export as PNG', async () => {
+      await type('flowchart LR\n  A1["<ul><li>First</li><li>Second</li></ul>"] --> B1[Beta]');
+      await rendered(() => $('sw-html').click());
+      expectLive();
+      ok(drawing().querySelector('foreignObject li'), 'the list is not HTML');
+      const png = await output(() => command('export.png'), 'the PNG export');
+      ok((await pngSize(png.blob))[0] > 100, 'the PNG is too small');
+      await rendered(() => $('sw-html').click());
+      ok(!drawing().querySelector('foreignObject li'), 'the list is still HTML');
+    });
+    await check('a script in a label does not run', async () => {
+      await rendered(() => $('sw-html').click());
+      await type('flowchart LR\n  A1["<img src=x onerror=\'window.wasRun=1\'>Alpha"] --> B1[Beta]');
+      await wait(200);
+      ok(!window.wasRun, 'it ran');
+    });
+  });
+
+  /* ============================================================
+     EXPORT
+     ============================================================ */
+  test('Export: every way out', { saved: { uiTheme: 'dark' } }, async (check) => {
+    await ready();
+    await type(SMALL);
+    const hasBackground = (text, colour) => [...parseSvg(text, 'the SVG').children].some((e) => e.localName === 'rect' && e.getAttribute('fill') === colour);
+    await check('download SVG', async () => {
+      const file = await output(() => command('export.svg'), 'the export');
+      equal([file.name, file.type], ['diagram.svg', 'image/svg+xml;charset=utf-8'], 'the file');
+      ok(hasBackground(file.text, '#0a0d11'), 'it has no dark background');
+    });
+    await check('copy SVG markup', async () => ok(/Alpha/.test((await output(() => command('export.copySvg'), 'the copy')).text), 'the diagram is not in it'));
+    await check('copy as image', async () => {
+      const item = await output(() => command('export.copyPng'), 'the copy');
+      equal(item.type, 'image/png', 'the type');
+      equal((await pngSize(item.blob)).join(' \u00d7 '), $('ex-png-meta').textContent, 'the size');
+    });
+    let base = 0;
+    for (const scale of [1, 2, 3, 4]) {
+      await check(`download PNG at ${scale}x`, async () => {
+        choose('seg-scale', scale);
+        const file = await output(() => command('export.png'), 'the export');
+        const [width] = await pngSize(file.blob);
+        base = base || width;
+        equal([file.name, width], [scale === 1 ? 'diagram.png' : `diagram@${scale}x.png`, base * scale], 'the file');
+      });
+    }
+    await check('a transparent background', async () => {
+      choose('seg-bg', 'transparent');
+      ok(!hasBackground((await output(() => command('export.svg'), 'the export')).text, '#0a0d11'), 'the SVG still has one');
+      equal((await pixels((await output(() => command('export.png'), 'the export')).blob))[3], 0, 'the opacity of the first pixel');
+      choose('seg-bg', 'solid');
+      equal([...(await pixels((await output(() => command('export.png'), 'the export')).blob)).slice(0, 4)], [10, 13, 17, 255], 'the first pixel');
+    });
+    await check('a white background in light mode', async () => {
+      await rendered(() => $('btn-theme').click());
+      ok(hasBackground((await output(() => command('export.svg'), 'the export')).text, '#ffffff'), 'it has no white background');
+    });
+    await check('copy and download as text', async () => {
+      choose('seg-charset', 'unicode');
+      const copied = await output(() => command('export.copyText'), 'the copy');
+      ok(/Alpha/.test(copied.text) && /[\u2500-\u257f]/.test(copied.text), `it is not box drawing: ${copied.text}`);
+      choose('seg-charset', 'ascii');
+      const file = await output(() => command('export.text'), 'the export');
+      equal(file.name, 'diagram.txt', 'the file');
+      ok(/Alpha/.test(file.text) && /^[\x00-\x7f]*$/.test(file.text), `it is not plain ASCII: ${file.text}`);
+    });
+    await check('copy the source', async () => equal((await output(() => $('btn-copy-source').click(), 'the copy')).text, SMALL, 'the copy'));
+    await check('a PNG when the browser refuses the first try', async () => {
+      const toBlob = HTMLCanvasElement.prototype.toBlob;
+      let tries = 0;
+      HTMLCanvasElement.prototype.toBlob = function (...args) { if (++tries === 1) throw new Error('refused'); return toBlob.apply(this, args); };
+      try { await pngSize((await output(() => command('export.png'), 'the export')).blob); } finally { HTMLCanvasElement.prototype.toBlob = toBlob; }
+      equal(tries, 2, 'the number of tries');
+    });
+    await check('nothing to export', async () => {
+      await type('');
+      for (const id of ['export.svg', 'export.png', 'export.copySvg', 'export.copyPng']) {
+        outbox.length = 0;
+        clearToasts();
+        command(id);
+        await until(() => toasts().length, `a message from ${id}`);
+        equal(outbox.length, 0, `what ${id} gave`);
+      }
+    });
+  });
+
+  test('Export: an outdated diagram', { saved: { uiTheme: 'dark' } }, async (check) => {
+    await ready();
+    const broken = 'flowchart LR\n  A1[New] --> B1[Beta\n  ??? [';
+    const asks = () => isOpen('modal-confirm');
+    for (const id of ['export.svg', 'export.png', 'export.copySvg', 'export.copyPng']) {
+      await check(`${id} asks first`, async () => {
+        await type(flow('Old'));
+        await type(broken);
+        outbox.length = 0;
+        command(id);
+        await until(asks, 'the question');
+        $('confirm-cancel').click();
+        await wait(100);
+        equal(outbox.length, 0, 'what was exported after Cancel');
+        const item = await output(async () => { command(id); await until(asks, 'the question'); $('confirm-ok').click(); }, 'the export');
+        if (item.text) ok(/Old/.test(item.text) && !/New/.test(item.text), 'it is not the previous version');
+        else await pngSize(item.blob);
+      });
+    }
+    await check('the command palette asks too', async () => {
+      $('cmd-btn').click();
+      $('cmd-input').value = 'Copy SVG markup';
+      $('cmd-input').dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('#cmd-list .cmd').click();
+      await until(asks, 'the question');
+      press('Escape');
+      ok(!asks(), 'Escape did not close it');
+    });
+    await check('the source can still be copied and saved', async () => {
+      equal((await output(() => $('btn-copy-source').click(), 'the copy')).text, broken, 'the copy');
+      window.showSaveFilePicker = undefined;
+      equal((await output(() => $('btn-save').click(), 'the file')).text, broken, 'the file');
+      ok(!asks(), 'it asked');
+    });
+    await check('it waits for a render that is due', async () => {
+      await type(flow('Old'));
+      const item = await output(() => { enter(flow('Fresh')); command('export.copySvg'); }, 'the copy');
+      ok(/Fresh/.test(item.text) && !asks(), 'it is not the current version');
+    });
+  });
+
+  /* ============================================================
+     DRAFT
+     ============================================================ */
+  const MINE = 'flowchart LR\n  A1[My draft \u2013 \u0395\u03bb\u03bb\u03b7\u03bd\u03b9\u03ba\u03ac] --> B1[Beta]';
+  test('Draft: kept across a reload', { saved: { uiTheme: 'dark' } }, async (check) => {
+    await ready();
+    await check('the states while typing', async () => {
+      enter(MINE);
+      equal([$('st-doc').textContent, $('st-save').textContent], ['Unsaved changes', 'Saving draft\u2026'], 'the status bar');
+      await until(() => $('st-save').textContent === 'Draft saved locally', 'the draft to be saved');
+      equal(saved().code, MINE, 'the saved draft');
+    });
+    await rendered(() => $('btn-theme').click());
+    await rendered(() => setTheme('forest'));
+    await rendered(() => choose('seg-look', 'handDrawn'));
+    await rendered(() => choose('seg-engine', 'elk'));
+    choose('seg-scale', 3);
+    choose('seg-bg', 'transparent');
+    choose('seg-charset', 'ascii');
+    command('file.rename');
+    $('doc-input').value = 'mine';
+    press('Enter', $('doc-input'));
+  }, async (check) => {
+    await ready();
+    await check('the draft and its name', () => equal([source(), $('doc-name').textContent, $('st-doc').textContent], [MINE, 'mine.mmd', 'Unsaved changes'], 'the document'));
+    await check('it is drawn', () => { expectLive(); ok(drawn('My draft'), 'the drawing is of something else'); });
+    await check('the settings', () => {
+
+      equal([uiMode(), $('style-name').textContent, chosen('seg-look'), chosen('seg-engine'), chosen('seg-scale'), chosen('seg-bg'), chosen('seg-charset')],
+        ['light', 'Forest', 'handDrawn', 'elk', '3', 'transparent', 'ascii'], 'the settings');
+    });
+    enter(MINE + '\n  B1 --> C1[Typed just before leaving]');
+  }, async (check) => {
+    await ready();
+    await check('an edit made just before leaving', () => ok(source().endsWith('[Typed just before leaving]'), 'it was lost'));
+  });
+
+  const asksToStay = () => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; };
+  async function fillStorage() {
+    await ready();
+    await type(SMALL);
+    await until(() => $('st-save').textContent === 'Draft saved locally', 'the draft to be saved');
+    for (let size = 1 << 20; size >= 1;) {
+      try { localStorage.setItem(`fill${size}-${Math.random()}`, 'x'.repeat(size)); } catch (_) { size >>= 1; }
+    }
+  }
+  test('Draft: storage is full', {}, async (check) => {
+    await fillStorage();
+    const longer = SMALL + '\n  B1 --> C1[More text than there is room for]';
+    await check('a warning that stays', async () => {
+      await type(longer);
+      await until(() => isOpen('draft-notice'), 'the warning');
+      equal([$('draft-notice-title').textContent, $('st-save').textContent], ['Draft could not be saved', 'Draft could not be saved'], 'the messages');
+      equal(saved().code, SMALL, 'the draft saved before');
+      ok(asksToStay(), 'the page can be closed without a question');
+      $('draft-retry').click();
+      ok(isOpen('draft-notice'), 'the warning went away');
+    });
+    const written = [];
+    let write = async (t) => { written.push(t); };
+    const picker = async () => ({ name: 'copy.mmd', createWritable: async () => ({ write: (t) => write(t), close: async () => {} }) });
+    await check('a copy that is cancelled leaves the warning', async () => {
+      let asked = 0;
+      window.showSaveFilePicker = async () => { asked++; throw new DOMException('Cancelled', 'AbortError'); };
+      outbox.length = 0;
+      $('draft-copy').click();
+      await wait(100);
+      equal([asked, outbox.length, isOpen('draft-notice'), $('draft-notice-title').textContent, asksToStay()], [1, 0, true, 'Draft could not be saved', true], 'the warning');
+    });
+    await check('a copy that is written ends it', async () => {
+      window.showSaveFilePicker = picker;
+      $('draft-copy').click();
+      await until(() => !isOpen('draft-notice'), 'the warning to go');
+      equal([written, asksToStay(), $('doc-name').textContent, $('st-doc').textContent], [[longer], false, 'diagram.mmd', 'Unsaved changes'], 'the document');
+      await type(longer + '\n  C1 --> D1');
+      await until(() => isOpen('draft-notice'), 'the warning after another edit');
+    });
+    await check('a copy that can not be written becomes a download to check', async () => {
+      write = async () => { throw new DOMException('The disk is full', 'QuotaExceededError'); };
+      equal((await output(() => $('draft-copy').click(), 'the download')).text, source(), 'the download');
+      equal([isOpen('draft-notice'), $('draft-notice-title').textContent, asksToStay()], [true, 'Check your download', true], 'the warning');
+    });
+    await check('it recovers when there is room', () => {
+      for (const key of Object.keys(localStorage)) if (key.startsWith('fill')) localStorage.removeItem(key);
+      window.dispatchEvent(new Event('focus'));
+      equal([isOpen('draft-notice'), $('st-save').textContent, saved().code === source()], [false, 'Draft saved locally', true], 'the draft');
+    });
+  });
+
+  test('Draft: a download may not arrive', { before: () => { window.showSaveFilePicker = undefined; } }, async (check) => {
+    await fillStorage();
+    const warning = () => isOpen('draft-notice') && $('draft-notice-title').textContent;
+    const buttons = () => ['draft-retry', 'draft-got', 'draft-copy'].filter(isOpen).map((id) => $(id).textContent);
+    // Longer than the example, whose text the stored draft also has until something else is saved.
+    const long = (n) => SMALL + `\n  B1 --> C1[Number ${n}]\n  %% ${'x'.repeat(3000)}`;
+    const CHECK = 'Check your download';
+    const FULL = 'Draft could not be saved';
+    await check('the warning stays after Save a copy', async () => {
+      await type(long(1));
+      await until(() => warning() === FULL, 'the warning');
+      const file = await output(() => $('draft-copy').click(), 'the copy');
+      equal([file.name, file.text], ['diagram.mmd', long(1)], 'the copy');
+      equal([warning(), asksToStay(), buttons()], [CHECK, true, ['It\u2019s there', 'Download again']], 'the warning');
+      ok($('draft-notice-text').textContent.includes('\u201cdiagram.mmd\u201d'), 'it does not name the file');
+      ok(!toasts().some((t) => /Downloaded|Saved/.test(t)), 'a message says that it is saved');
+    });
+    await check('it can be downloaded again', async () => {
+      equal((await output(() => $('draft-copy').click(), 'the copy')).text, long(1), 'the copy');
+      equal(warning(), CHECK, 'the warning');
+    });
+    await check('it ends when the user has the file', () => {
+      $('draft-got').click();
+      equal([warning(), asksToStay()], [false, false], 'the warning');
+    });
+    await check('an edit brings back the first warning', async () => {
+      await type(long(2));
+      await until(() => warning() === FULL, 'the warning');
+      equal([asksToStay(), buttons()], [true, ['Try again', 'Save a copy']], 'the warning');
+    });
+    await check('Save is no safer than Save a copy', async () => {
+      equal((await output(() => $('btn-save').click(), 'the file')).text, long(2), 'the file');
+      await until(() => warning() === CHECK, 'the warning');
+      equal([$('st-doc').textContent, asksToStay()], ['Sent to downloads', true], 'the document');
+    });
+    await check('another document asks before it replaces it', async () => {
+      command('file.new');
+      await until(() => isOpen('modal-confirm'), 'the question');
+      $('confirm-cancel').click();
+      await wait(50);
+      equal(source(), long(2), 'the source after Cancel');
+      $('draft-got').click();
+      equal([warning(), asksToStay(), $('st-doc').textContent], [false, false, 'Saved to file'], 'the document');
+    });
+    await check('a copy of a document that is in its file raises no doubt', async () => {
+      await rendered(() => giveFile('plan.mmd', long(3)));
+      $('cmd-btn').click();
+      $('cmd-input').value = 'Save a copy';
+      $('cmd-input').dispatchEvent(new Event('input', { bubbles: true }));
+      equal((await output(() => document.querySelector('#cmd-list .cmd').click(), 'the copy')).text, long(3), 'the copy');
+      await wait(400);
+      equal([warning(), asksToStay(), $('st-doc').textContent], [false, false, 'Saved to file'], 'the document');
+    });
+  });
+
+  test('Draft: storage is blocked', {
+    before: () => Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('Access is denied', 'SecurityError'); } })
+  }, async (check) => {
+    await ready();
+    await check('it says so at once, and still draws', () => {
+      ok(isOpen('modal-start') && isOpen('start-warn'), 'the start screen does not say so');
+      press('Escape');
+      ok(isOpen('draft-notice'), 'there is no warning');
+      equal($('st-save').textContent, 'Local storage unavailable \u2014 Save a copy', 'the status bar');
+      expectLive();
+    });
+  });
+
+  test('Draft: damaged or empty', { saved: '{"code": "flowchart' }, async (check) => {
+    await ready();
+    await check('it starts with the example', () => { expectLive(); ok(drawn('Edge API Gateway'), 'the example is not there'); });
+  });
+
+  test('Draft: settings from version 2.0', { saved: { code: SMALL, uiTheme: 'light', mermaidTheme: 'neo-dark' } }, async (check) => {
+    await ready();
+    await check('its theme is kept for the mode it suits, and its pair for the other', async () => {
+      equal([source(), uiMode(), $('style-name').textContent], [SMALL, 'light', 'Neo'], 'what was carried over');
+      await rendered(() => $('btn-theme').click());
+      equal($('style-name').textContent, 'Neo Dark', 'the dark theme');
+      expectLive();
+    });
+  });
+
+  test('Draft: settings from version 1', {
+    saved: { code: SMALL, mermaidVersion: '12', mermaidTheme: 'forest', look: 'neo', layoutEngine: 'dagre', layoutEngineV13: 'elk' }
+  }, async (check) => {
+    await ready();
+    await check('what no longer exists becomes the default', () => {
+      equal([chosen('seg-look'), chosen('seg-engine')], ['classic', 'layered'], 'the look and layout');
+      equal(source(), SMALL, 'the draft');
+      expectLive();
+    });
+  });
+
+  test('Draft: the start screen', { saved: { code: SMALL, fileName: 'plan.mmd', showStart: true } }, async (check) => {
+    await ready();
+    await check('it offers the draft', () => {
+      ok(isOpen('modal-start'), 'it is not open');
+      equal($('start-continue').textContent, 'Continue with \u201cplan.mmd\u201d', 'the offer');
+      document.querySelector('[data-start="continue"]').click();
+      equal([isOpen('modal-start'), source()], [false, SMALL], 'the draft');
+    });
+    await check('a new diagram asks before it replaces edits', async () => {
+      await type(flow('Edited'));
+      command('file.new');
+      await until(() => isOpen('modal-confirm'), 'the question');
+      $('confirm-cancel').click();
+      await wait(50);
+      equal(source(), flow('Edited'), 'the source after Cancel');
+      command('file.new');
+      await until(() => isOpen('modal-confirm'), 'the question');
+      await rendered(() => $('confirm-ok').click());
+      equal($('doc-name').textContent, 'diagram.mmd', 'the new name');
+      expectLive();
+    });
+  });
+
+  /* ============================================================
+     FILES AND MARKDOWN
+     ============================================================ */
+  const FENCE = '```';
+  const fenced = (text, language = 'mermaid') => `${FENCE}${language}\n${text}\n${FENCE}`;
+  const SERVICES = '# Order service\n\n' + fenced('flowchart LR\n  Cart --> Pay') + '\n\n' + fenced('# not a heading', 'bash') + '\n\n'
+    + fenced('sequenceDiagram\n  Anna->>Ben: hi') + '\n\n## States\n\n' + fenced('stateDiagram-v2\n  [*] --> Open\n  Open --> Closed') + '\n';
+  const blocks = () => [...$('blocks-list').children];
+
+  test('Markdown: pasting', {}, async (check) => {
+    await ready();
+    const example = 'flowchart TB\n    Client --> API\n    API --> Database';
+    const cases = {
+      'a block': fenced(example),
+      'a block inside a longer fence': '````\n' + fenced(example) + '\n````',
+      'Windows line ends': fenced(example).replace(/\n/g, '\r\n') + '\r\n',
+      'tildes': fenced(example).replaceAll(FENCE, '~~~'),
+      'text around it': '# Design\n\nSome text.\n\n' + fenced(example) + '\n\nMore text.',
+      'a block in a list': '1. Step\n\n   ' + fenced(example).replace(/\n/g, '\n   '),
+      'braces': fenced(example, '{mermaid}'),
+      'another language first': fenced('let a;', 'js') + '\n' + fenced(example)
+    };
+    for (const [name, text] of Object.entries(cases)) {
+      await check(name, () => {
+        enter('');
+        ok(paste(text), 'it was pasted as it is');
+        equal(source(), example, 'the source');
+      });
+    }
+    await check('the pasted diagram is drawn', async () => {
+      await type(SMALL);
+      await rendered(() => paste(fenced(example)));
+      expectLive();
+      ok(drawn('Database'), 'the drawing is of something else');
+    });
+    for (const [name, text] of Object.entries({
+      'plain Mermaid': example, 'an open block': FENCE + 'mermaid\n' + example, 'another language': fenced('let a;', 'js'), 'an empty block': fenced('')
+    })) {
+      await check(`${name} is left to the browser`, () => { enter('kept'); ok(!paste(text), 'it was changed'); equal(source(), 'kept', 'the source'); });
+    }
+    await check('at the cursor, and undone', () => {
+      enter(SMALL + '\n');
+      paste(fenced('  B1 --> C1'), source().length);
+      equal(source(), SMALL + '\n  B1 --> C1', 'the source');
+      document.execCommand('undo');
+      equal(source(), SMALL + '\n', 'the source after undo');
+    });
+  });
+
+  test('Markdown: several blocks', {}, async (check) => {
+    await ready();
+    const opened = () => until(() => isOpen('modal-blocks'), 'the dialog');
+    await type(SMALL);
+    await check('the dialog lists them', async () => {
+      paste(SERVICES);
+      await opened();
+      equal(blocks().map((b) => b.querySelector('b').textContent + ' / ' + b.querySelector('small').textContent.split(' \u00b7 ')[0]),
+        ['Order service / Flowchart', 'Order service / Sequence', 'States / State'], 'the list');
+      press('Escape');
+      await wait(50);
+      equal([isOpen('modal-blocks'), source()], [false, SMALL], 'the document after Escape');
+    });
+    await check('the chosen one is pasted', async () => {
+      paste(SERVICES);
+      await opened();
+      await rendered(() => blocks()[2].click());
+      expectLive();
+      equal($('type-chip').textContent, 'State', 'the diagram type');
+    });
+  });
+
+  test('Files: opening and saving', {}, async (check) => {
+    await ready();
+    await check('a Mermaid file', async () => {
+      await rendered(() => giveFile('plan.mmd', flow('From a file').replace(/\n/g, '\r\n')));
+      equal([source(), $('doc-name').textContent, $('st-doc').textContent], [flow('From a file'), 'plan.mmd', 'Saved to file'], 'the document');
+      expectLive();
+    });
+    await check('a Markdown file with one block', async () => {
+      await rendered(() => giveFile('notes.md', '# Notes\n\n' + fenced(SMALL)));
+      equal([source(), $('doc-name').textContent], [SMALL, 'notes.mmd'], 'the document');
+    });
+    await check('a Markdown file with several', async () => {
+      giveFile('services.md', SERVICES);
+      await until(() => isOpen('modal-blocks'), 'the dialog');
+      await rendered(() => blocks()[1].click());
+      equal([source(), $('doc-name').textContent], ['sequenceDiagram\n  Anna->>Ben: hi', 'services.mmd'], 'the document');
+    });
+    for (const [what, name, content] of [['Markdown without a diagram', 'none.md', '# Nothing'], ['a binary file', 'image.mmd', 'a\u0000b'], ['a file over 2 MB', 'large.mmd', 'x'.repeat(2 * 1024 * 1024 + 1)]]) {
+      await check(`${what} is refused`, async () => {
+        const before = source();
+        clearToasts();
+        giveFile(name, content);
+        await until(() => document.querySelector('#toasts .toast.error'), 'a message');
+        equal(source() === before, true, 'the document being as it was');
+      });
+    }
+    await check('saving writes back to the same file', async () => {
+      const written = [];
+      let asked = 0;
+      window.showSaveFilePicker = async () => { asked++; return { name: 'kept.mmd', createWritable: async () => ({ write: async (t) => { written.push(t); }, close: async () => {} }) }; };
+      await type(flow('One'));
+      $('btn-save').click();
+      await until(() => written.length === 1 && $('st-doc').textContent === 'Saved to file', 'the first save');
+      await type(flow('Two'));
+      $('btn-save').click();
+      await until(() => written.length === 2 && $('st-doc').textContent === 'Saved to file', 'the second save');
+      equal([written, asked, $('doc-name').textContent], [[flow('One'), flow('Two')], 1, 'kept.mmd'], 'the file');
+    });
+  });
+
+  /* ---------- The link to a file, across restarts ---------- */
+  // A stand-in for files on disk: they outlast a reload, and each visit starts without permission
+  // to write. The links go through the browser's own IndexedDB, which can't store this class, so
+  // its name is stored instead and turned back into a file on the way out.
+  const disk = {
+    read: (name) => sessionStorage.getItem('disk:' + name),
+    write: (name, text) => sessionStorage.setItem('disk:' + name, text),
+    remove: (name) => sessionStorage.removeItem('disk:' + name),
+    permission: 'prompt',
+    answer: 'granted',     // to the browser's question
+    asked: 0,
+    picked: 0
+  };
+  class DiskFile {
+    constructor(name) { this.name = name; this.kind = 'file'; }
+    async queryPermission() { return disk.permission; }
+    async requestPermission() { disk.asked++; if (disk.answer === 'granted') disk.permission = 'granted'; return disk.answer; }
+    async getFile() {
+      if (disk.read(this.name) === null) throw new DOMException('It is gone', 'NotFoundError');
+      return new File([disk.read(this.name)], this.name);
+    }
+    async createWritable() {
+      if (disk.permission !== 'granted') throw new DOMException('Not allowed', 'NotAllowedError');
+      let text = '';
+      return { write: async (t) => { text = t; }, close: async () => { disk.write(this.name, text); } };
+    }
+  }
+  function useDisk() {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (record, ...rest) {
+      return put.call(this, record.handle instanceof DiskFile ? { ...record, handle: record.handle.name } : record, ...rest);
+    };
+    const result = Object.getOwnPropertyDescriptor(IDBRequest.prototype, 'result');
+    Object.defineProperty(IDBRequest.prototype, 'result', { configurable: true, get() {
+      const value = result.get.call(this);
+      return value && typeof value.handle === 'string' ? { ...value, handle: new DiskFile(value.handle) } : value;
+    } });
+    // Picking a place to save gives permission for it, as in a browser.
+    window.showSaveFilePicker = async () => { disk.picked++; disk.permission = 'granted'; return new DiskFile('plan.mmd'); };
+  }
+  const save = () => $('btn-save').click();
+  const inFile = (text) => until(() => disk.read('plan.mmd') === text && $('st-doc').textContent === 'Saved to file', 'the file to be saved');
+  const linkNotice = () => (isOpen('link-notice') ? $('link-notice-title').textContent : null);
+  const linkChecked = () => until(() => $('st-doc').dataset.tip.includes('Save writes to the file'), 'the link to be found');
+  const saveFirst = async () => {
+    await ready();
+    await type(flow('One'));
+    save();
+    await inFile(flow('One'));
+    await type(flow('Two'));
+  };
+  // The start screen shows in these, as it does for most people.
+  const onDisk = { saved: { showStart: true }, before: useDisk };
+  const begin = async () => { await ready(); if (isOpen('modal-start')) press('Escape'); };
+
+  test('Files: the link outlasts a restart', onDisk, async (check) => {
+    await begin();
+    await check('a first save links the file', saveFirst);
+  }, async (check) => {
+    await ready();
+    await check('the start screen says so', async () => {
+      await until(() => /Save still goes to the file/.test($('start-continue-sub').textContent), 'the message');
+      press('Escape');
+      equal([linkNotice(), source(), $('st-doc').textContent], [null, flow('Two'), 'Unsaved changes'], 'the recovered draft');
+      equal(disk.asked, 0, 'the questions asked before saving');
+    });
+    await check('Save asks for permission, not for a place', async () => {
+      save();
+      await inFile(flow('Two'));
+      equal([disk.asked, disk.picked, isOpen('modal-confirm')], [1, 0, false], 'the questions asked');
+      await type(flow('Three'));
+      save();
+      await inFile(flow('Three'));
+      equal(disk.asked, 1, 'the questions asked after another save');
+    });
+    await type(flow('Mine'));
+    disk.write('plan.mmd', flow('Changed elsewhere'));
+  }, async (check) => {
+    await begin();
+    await linkChecked();
+    await check('a file changed in the meantime is not overwritten without asking', async () => {
+      save();
+      await until(() => isOpen('modal-confirm'), 'the question');
+      $('confirm-cancel').click();
+      await wait(50);
+      equal([disk.read('plan.mmd'), source()], [flow('Changed elsewhere'), flow('Mine')], 'the file and the draft after Cancel');
+      save();
+      await until(() => isOpen('modal-confirm'), 'the question again');
+      $('confirm-ok').click();
+      await inFile(flow('Mine'));
+    });
+  }, async (check) => {
+    await begin();
+    await check('a saved file is still shown as saved', () => equal([$('st-doc').textContent, linkNotice()], ['Saved to file', null], 'the status'));
+  });
+
+  test('Files: no permission, or no file', onDisk, async (check) => {
+    await begin();
+    await check('a first save links the file', saveFirst);
+  }, async (check) => {
+    await begin();
+    await linkChecked();
+    await check('when the browser says no', async () => {
+      disk.answer = 'denied';
+      save();
+      await until(linkNotice, 'the notice');
+      equal([linkNotice(), disk.read('plan.mmd'), source(), $('st-doc').textContent], ['\u201cplan.mmd\u201d was not saved', flow('One'), flow('Two'), 'Unsaved changes'], 'the result');
+      equal(outbox.length, 0, 'what was downloaded instead');
+      disk.answer = 'granted';
+      save();
+      await inFile(flow('Two'));
+      equal(linkNotice(), null, 'the notice after saving');
+    });
+    await type(flow('Three'));
+    disk.remove('plan.mmd');
+  }, async (check) => {
+    await begin();
+    await linkChecked();
+    await check('when the file is gone', async () => {
+      save();
+      await until(linkNotice, 'the notice');
+      ok(/no longer where it was/.test($('link-notice-text').textContent), 'the reason is not given');
+      equal(disk.picked, 0, 'the places asked for');
+      $('link-save').click();
+      await inFile(flow('Three'));
+      equal([disk.picked, linkNotice()], [1, null], 'the result of saving again');
+    });
+  });
+
+  // Chromium has been seen to hand back links that never answer.
+  for (const [why, breakIt] of [
+    ['never answers', () => { DiskFile.prototype.queryPermission = () => new Promise(() => {}); }],
+    ['can\'t be stored', () => Object.defineProperty(window, 'indexedDB', { get() { throw new DOMException('Access is denied', 'SecurityError'); } })]
+  ]) {
+    test(`Files: a link that ${why}`, { before: () => { useDisk(); if (step) breakIt(); } }, async (check) => {
+      await begin();
+      await check('a first save links the file', saveFirst);
+    }, async (check) => {
+      await begin();
+      await check('the editor says so', async () => {
+        await until(linkNotice, 'the notice', 5000);
+        equal([linkNotice(), source()], ['\u201cplan.mmd\u201d needs a new place to save', flow('Two')], 'the recovered draft');
+      });
+    }, async (check) => {
+      await begin();
+      await check('Save asks for a place', async () => {
+        save();   // at once: it has to wait for the link, but not for ever
+        await until(() => disk.picked, 'the file picker', 5000);
+        await inFile(flow('Two'));
+        equal(linkNotice(), null, 'the notice after saving');
+      });
+    });
+  }
+
+  test('Files: without file pickers', { before: () => { window.showSaveFilePicker = undefined; window.showOpenFilePicker = undefined; } }, async (check) => {
+    await begin();
+    await rendered(() => giveFile('plan.mmd', flow('One')));
+    await check('no notice while the file is open', () => equal(linkNotice(), null, 'the notice'));
+    await type(flow('Two'));
+  }, async (check) => {
+    await begin();
+    await check('it says that Save downloads a copy', async () => {
+      await until(linkNotice, 'the notice');
+      ok(/Save downloads a new copy/.test($('link-notice-text').textContent), 'the reason is not given');
+      equal((await output(() => $('link-save').click(), 'the download')).text, flow('Two'), 'the copy');
+      equal(linkNotice(), null, 'the notice after the download');
+    });
+    await rendered(() => giveFile('plan.mmd', flow('Three')));
+  }, async (check) => {
+    await begin();
+    await check('Dismiss', async () => {
+      await until(linkNotice, 'the notice');
+      $('link-dismiss').click();
+      equal(linkNotice(), null, 'the notice');
+      await until(() => $('st-save').textContent === 'Draft saved locally', 'the draft to be saved');
+    });
+  }, async (check) => {
+    await begin();
+    await check('it stays dismissed', async () => { await wait(300); equal(linkNotice(), null, 'the notice'); });
+  });
+
+  test('Files: no notice without a file', onDisk, async (check) => {
+    await begin();
+    await rendered(() => { $('btn-templates').click(); document.querySelector('[data-tpl="pie"]').click(); });
+  }, async (check) => {
+    await begin();
+    await check('after a template', async () => { await wait(300); equal(linkNotice(), null, 'the notice'); });
+    save();
+    await inFile(source());
+    command('file.rename');
+    $('doc-input').value = 'other';
+    press('Enter', $('doc-input'));
+  }, async (check) => {
+    await begin();
+    await check('after renaming, which leaves the file behind', async () => {
+      await wait(300);
+      equal([linkNotice(), $('doc-name').textContent, $('st-doc').hidden], [null, 'other.mmd', true], 'the document');
+    });
+  });
+
+  /* ============================================================
+     DIAGRAM AND SOURCE
+     ============================================================ */
+  // A press and release at a point of the window. Only the browser itself can capture a pointer.
+  function clickAt([x, y], { pointerType = 'mouse', to } = {}) {
+    $('viewport').setPointerCapture = () => {};
+    const send = (type, [clientX, clientY]) => (document.elementFromPoint(x, y) || $('viewport')).dispatchEvent(
+      new PointerEvent(type, { pointerId: 1, pointerType, button: 0, clientX, clientY, bubbles: true, cancelable: true }));
+    send('pointerdown', [x, y]);
+    if (to) send('pointermove', to);
+    send('pointerup', to || [x, y]);
+  }
+  const shapes = (id) => [...drawing().querySelectorAll(`[data-ast="${CSS.escape(id)}"]`)];
+  const ownerAt = (x, y) => { const el = document.elementFromPoint(x, y); const owner = el && el.closest('#output [data-ast]'); return owner ? owner.dataset.ast : ''; };
+  // A point where a shape, or an element in it, is on top, and not so close to a link that the link
+  // would be meant. Where that is depends on the fonts. Null when there is none among those tried.
+  function pointOn(id, parts = shapes(id)) {
+    for (const part of parts) {
+      for (const el of [part, ...part.querySelectorAll('*')]) {
+        const box = el.getBoundingClientRect();
+        const points = [[.5, .5], [.5, .1], [.1, .5], [.9, .5], [.5, .9], [.03, .97], [.97, .97], [.97, .03]]
+          .map(([a, b]) => [box.left + box.width * a, box.top + box.height * b]);
+        if (el.getPointAtLength && el.getTotalLength() > 0) {
+          for (const part of [.5, .3, .7, .15, .85]) {
+            const p = el.getPointAtLength(el.getTotalLength() * part).matrixTransform(el.getScreenCTM());
+            points.push([p.x, p.y]);
+          }
+        }
+        for (const point of points) {
+          if (ownerAt(...point) !== id) continue;
+          // Every pixel around it: a link can be a single one wide.
+          const near = [-5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5];
+          if (/>/.test(id) || near.every((dx) => near.every((dy) => !/>/.test(ownerAt(point[0] + dx, point[1] + dy))))) return point;
+        }
+      }
+    }
+    return null;
+  }
+  const selected = () => source().slice($('code').selectionStart, $('code').selectionEnd);
+  // Some themes give shapes a shadow, also as a filter: the glow has the editor's own colour.
+  const glowing = () => {
+    const probe = document.body.appendChild(document.createElement('i'));
+    probe.style.color = 'var(--accent)';
+    const accent = getComputedStyle(probe).color;
+    probe.remove();
+    return [...new Set([...drawing().querySelectorAll('[data-ast]')].filter((el) => getComputedStyle(el).filter.includes(accent)).map((el) => el.dataset.ast))];
+  };
+  const marked = () => [...document.querySelectorAll('#ed-lines .ed-line')].flatMap((row, i) => (row.classList.contains('is-linked') ? [i + 1] : []));
+  const cursorAt = (text, offset = 0) => {
+    $('code').focus();
+    $('code').setSelectionRange(source().indexOf(text) + offset, source().indexOf(text) + offset);
+    document.dispatchEvent(new Event('selectionchange'));
+  };
+  // Zooming and panning without animation, as for people who ask their system for less motion.
+  const still = (uiTheme) => ({ saved: { uiTheme }, before: () => {
+    const matchMedia = window.matchMedia.bind(window);
+    window.matchMedia = (query) => matchMedia(/reduced-motion/.test(query) ? 'all' : query);
+  } });
+  const CLUSTER = 'flowchart LR\n  A --> B\n  A -->|yes| C\n  B[Two]\n  subgraph S [Group]\n    C --> D[Four]\n  end\n  D --> E1["quoted #quot;name#quot;"]';
+
+  test('Navigation: every template', {}, async (check) => {
+    await ready();
+    for (const id of Object.keys(TEMPLATES)) {
+      await check(id, async () => {
+        await openTemplate(id);
+        const all = [...new Set([...drawing().querySelectorAll('[data-ast]')].map((el) => el.dataset.ast))];
+        ok(all.length > 2, 'the drawing has no marked shapes');
+        const missed = [];
+        let clicked = 0;
+        for (const shape of all) {
+          const point = pointOn(shape);
+          if (!point) continue;
+          clicked++;
+          clickAt(point);
+          if (!selected().trim() || glowing().join() !== shape) missed.push(`${shape} (selects "${selected()}", lights ${glowing().join()})`);
+        }
+        equal(missed, [], 'the list of shapes that lead elsewhere');
+        ok(clicked >= all.length * .7, `only ${clicked} of ${all.length} shapes could be clicked`);
+      });
+    }
+  });
+
+  for (const mode of ['dark', 'light']) {
+    test(`Navigation: from the diagram, ${mode} mode`, still(mode), async (check) => {
+      await ready();
+      await type(CLUSTER);
+      await check('a node that is declared after it is first used', () => {
+        clickAt(pointOn('n:B'));
+        equal([selected(), marked(), glowing(), document.activeElement.id], ['B[Two]', [4], ['n:B'], 'code'], 'what it leads to');
+      });
+      await check('the declaration, even when another mention is longer', async () => {
+        await type('flowchart LR\n  A --> B:::highlighted\n  B[Two]\n  classDef highlighted fill:#fa6');
+        clickAt(pointOn('n:B'));
+        equal(selected(), 'B[Two]', 'what it leads to');
+        await type(CLUSTER);
+      });
+      await check('a link, and its label', () => {
+        clickAt(pointOn('e:A>B'));
+        equal([selected(), glowing()], ['A --> B', ['e:A>B']], 'what the link leads to');
+        const box = [...drawing().querySelectorAll('.edgeLabel')].find((el) => /yes/.test(el.textContent)).getBoundingClientRect();
+        clickAt([box.left + box.width / 2, box.top + box.height / 2]);
+        equal([selected(), glowing()], ['A -->|yes| C', ['e:A>C']], 'what the label leads to');
+      });
+      await check('a click just beside a link', () => {
+        const [x, y] = pointOn('e:A>B');
+        const beside = [[0, 3], [0, -3], [3, 0], [-3, 0]].map(([dx, dy]) => [x + dx, y + dy]).find((p) => !document.elementFromPoint(...p).closest('[data-ast]'));
+        ok(beside, 'there is no free point beside it');
+        clickAt(beside);
+        equal(selected(), 'A --> B', 'what it leads to');
+      });
+      await check('a click just beside a link in a group', async () => {
+        const inside = CLUSTER.replace('  end', '  D --> F1\n  end');
+        await type(inside);
+        const [x, y] = pointOn('e:D>F1');
+        const beside = [[0, 3], [0, -3], [3, 0], [-3, 0]].map(([dx, dy]) => [x + dx, y + dy])
+          .find((p) => (document.elementFromPoint(...p).closest('#output [data-ast]') || { dataset: {} }).dataset.ast === 's:S');
+        ok(beside, 'there is no point of the group beside it');
+        clickAt(beside);
+        equal(selected(), 'D --> F1', 'what it leads to');
+        await type(CLUSTER);
+      });
+      await check('a group: its first line is selected, all are marked', () => {
+        clickAt(pointOn('s:S'));
+        equal([selected(), marked(), glowing()], ['subgraph S [Group]', [5, 6, 7], ['s:S']], 'what it leads to');
+      });
+      await check('it goes on glowing when the theme changes', async () => {
+        await rendered(() => setTheme(mode === 'dark' ? 'neo-dark' : 'neo'));
+        equal([marked(), glowing()], [[5, 6, 7], ['s:S']], 'the marks and the shape');
+      });
+      await check('moving the cursor removes the marks', () => {
+        cursorAt('D[Four]', 3);
+        equal([marked(), glowing()], [[], ['n:D']], 'the marks and the shape');
+      });
+      await check('empty canvas clears it and keeps the cursor', () => {
+        clickAt(pointOn('n:D'));
+        const box = $('viewport').getBoundingClientRect();
+        clickAt([box.left + 5, box.top + 5]);
+        equal([selected(), marked(), glowing()], ['D[Four]', [], []], 'the selection, marks and shape');
+      });
+      await check('dragging the canvas is no click', () => {
+        cursorAt('flowchart');
+        const [x, y] = pointOn('n:B');
+        clickAt([x, y], { to: [x + 40, y + 10] });
+        equal([selected(), marked()], ['', []], 'the selection');
+        $('zoom-fit').click();
+      });
+      await check('touch marks the text without the keyboard coming up', async () => {
+        $('code').blur();
+        clickAt(pointOn('n:B'), { pointerType: 'touch' });
+        equal([selected(), marked(), document.activeElement.id === 'code'], ['B[Two]', [4], false], 'what it leads to');
+      });
+      await check('text out of view is scrolled to', async () => {
+        await type('flowchart LR\n' + '  %% filler\n'.repeat(200) + `  First["${'long '.repeat(40)}"] --> Last`);
+        $('code').closest('.ed-scroll').scrollTop = 0;
+        clickAt(pointOn('n:Last'));
+        const row = document.querySelector('.ed-line.is-linked').getBoundingClientRect();
+        const box = $('code').closest('.ed-scroll').getBoundingClientRect();
+        ok(row.top >= box.top && row.bottom <= box.bottom, 'the line is out of view');
+        ok($('code').closest('.ed-scroll').scrollLeft > 100, 'the name is out of view');
+        equal(selected(), 'Last', 'what it leads to');
+      });
+      await check('in an outdated drawing, to where the text is now', async () => {
+        await type(CLUSTER);
+        await type(CLUSTER.replace('  A -->|yes| C', '  %% a longer line than before\n  ??? [\n  A -->|yes| C'));
+        equal(liveState(), 'error', 'the state');
+        clickAt(pointOn('n:D'));
+        equal([selected(), marked()], ['D[Four]', [8]], 'what it leads to');
+        clickAt(pointOn('n:B'));
+        equal(selected(), 'B[Two]', 'what it leads to');
+        await type(CLUSTER.replace('D[Four]', 'D'));
+        enter(CLUSTER.replace('D[Four]', 'Dora[4'));
+        clickAt(pointOn('e:A>B'));
+        equal(selected(), 'A --> B', 'what it leads to while the edit is drawn');
+        await until(isSettled, 'the render');
+      });
+      await check('canvas only: the text is ready when the editor is back', async () => {
+        await type(CLUSTER);
+        choose('seg-layout', 'preview');
+        await wait(100);
+        clickAt(pointOn('n:D'));
+        equal([chosen('seg-layout'), glowing()], ['preview', ['n:D']], 'the layout and the shape');
+        choose('seg-layout', 'split');
+        equal([selected(), marked()], ['D[Four]', [6]], 'the selection');
+      });
+    });
+
+    test(`Navigation: from the source, ${mode} mode`, still(mode), async (check) => {
+      await ready();
+      await type(CLUSTER);
+      const at = (text, offset) => { cursorAt(text, offset); return glowing().join(); };
+      await check('the innermost shape at the cursor glows', () => {
+        equal([at('flowchart', 2), at('A --> B', 0), at('A --> B', 3), at('B[Two]', 3), at('subgraph', 2), at('C --> D', 3), at('end', 1), at('E1["', 8)],
+          ['', 'n:A', 'e:A>B', 'n:B', 's:S', 'e:C>D', 's:S', 'n:E1'], 'the shapes');
+      });
+      await check('it goes on glowing while its text is edited', async () => {
+        cursorAt('Four', 4);
+        await rendered(() => document.execCommand('insertText', false, 'th'));
+        equal([source().includes('D[Fourth]'), glowing()], [true, ['n:D']], 'the shape');
+      });
+      await check('another document starts without it', async () => {
+        await rendered(() => giveFile('other.mmd', CLUSTER));
+        $('code').blur();
+        equal(glowing(), [], 'the shape');
+      });
+      await check('exports do not show it', async () => {
+        document.activeElement.blur();
+        const plain = await output(() => command('export.svg'), 'the export');
+        const png = new Uint8Array(await (await output(() => command('export.png'), 'the export')).blob.arrayBuffer());
+        clickAt(pointOn('n:B'));
+        equal(glowing(), ['n:B'], 'the shape');
+        equal((await output(() => command('export.svg'), 'the export')).text === plain.text, true, 'the SVG being the same');
+        const again = new Uint8Array(await (await output(() => command('export.png'), 'the export')).blob.arrayBuffer());
+        equal(again.length === png.length && again.every((b, i) => b === png[i]), true, 'the PNG being the same');
+      });
+      const inView = (id) => {
+        const [shape, box] = [shapes(id)[0].getBoundingClientRect(), $('viewport').getBoundingClientRect()];
+        return shape.left >= box.left && shape.right <= box.right && shape.top >= box.top && shape.bottom <= box.bottom;
+      };
+      const reveal = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', altKey: true, bubbles: true, cancelable: true }));
+      await check('Alt+Enter brings it into view', async () => {
+        for (let i = 0; i < 12; i++) $('zoom-in').click();
+        for (const [text, id] of [['A --> B', 'n:A'], ['E1["', 'n:E1']]) {
+          cursorAt(text);
+          reveal();
+          ok(inView(id), `${id} is out of view`);
+        }
+        ok(!inView('n:A'), 'the diagram is not zoomed in enough for this test');
+      });
+      await check('Alt+Enter says when there is no shape', () => {
+        cursorAt('flowchart');
+        clearToasts();
+        reveal();
+        ok(toasts().some((t) => /no shape/.test(t)), 'there is no message');
+      });
+      await check('Alt+Enter from the editor-only layout opens the canvas', async () => {
+        choose('seg-layout', 'code');
+        cursorAt('B[Two]', 1);
+        reveal();
+        equal([chosen('seg-layout'), glowing()], ['split', ['n:B']], 'the layout and the shape');
+      });
+    });
+  }
+
+  /* ============================================================
+     ERRORS AND WARNINGS
+     ============================================================ */
+  test('Errors: shown and recovered from', {}, async (check) => {
+    await ready();
+    for (const kind of ['flowchart', 'sequence', 'class']) {
+      await check(kind, async () => {
+        const good = SAMPLES[kind];
+        const line = good.split('\n').length + 1;
+        await type(good);
+        const before = markup();
+        await type(good + '\n  ??? [');
+        equal([liveState(), $('live-text').textContent, $('problem-title').textContent], ['error', `Error on line ${line}`, 'Syntax error'], 'the error');
+        ok(isOpen('stale') && markup() === before, 'the last good drawing is gone');
+        equal(document.querySelectorAll('#ed-lines .is-error').length, 1, 'the number of lines marked');
+        $('problem-line').click();
+        const at = source().slice(0, $('code').selectionStart).split('\n').length;
+        equal(at, line, 'the line it goes to');
+        await type(good);
+        expectLive(kind);
+        equal(markup() === before, true, 'being the same drawing as before');
+        equal(document.querySelectorAll('#ed-lines .is-error').length, 0, 'the number of lines still marked');
+      });
+    }
+    await check('an error corrected in its own line', async () => {
+      await type(SMALL.replace('-->', '??? ['));
+      equal([liveState(), document.querySelectorAll('#ed-lines .is-error').length], ['error', 1], 'the error');
+      await type(SMALL);
+      expectLive();
+      equal(document.querySelectorAll('#ed-lines .is-error').length, 0, 'the number of lines still marked');
+    });
+    await check('an unknown diagram type', async () => {
+      await type('flowchrt LR\n  A --> B');
+      equal([liveState(), $('problem-title').textContent], ['error', 'Unknown diagram type'], 'the error');
+      await type(SMALL);
+      expectLive();
+    });
+    await check('an empty document', async () => {
+      await type('');
+      ok(isOpen('canvas-empty') && !drawing(), 'the canvas is not empty');
+      await type(SMALL);
+      expectLive();
+    });
+    await check('a new document does not inherit the old drawing', async () => {
+      await type(SMALL);
+      await rendered(() => giveFile('broken.mmd', 'flowchart LR\n  ??? ['));
+      ok(isOpen('canvas-error') && !drawing(), 'the canvas still shows the old one');
+    });
+  });
+
+  test('Errors: from the start', { saved: { code: 'flowchart LR\n  A1 --> B1\n  ??? [' } }, async (check) => {
+    await ready();
+    await check('it opens, says where, and recovers', async () => {
+      ok(isOpen('canvas-error'), 'the canvas does not say so');
+      equal($('canvas-error-btn').textContent, 'Go to line 3', 'the button');
+      await type(SMALL);
+      expectLive();
+    });
+  });
+
+  test('Names: possible typos', {}, async (check) => {
+    await ready();
+    const typos = {
+      flowchart: ['flowchart LR\n  Core --> WorkerA[Stream Processor]\n  WrokerA --> Queue[Event Bus]', 'WrokerA'],
+      state: ['stateDiagram-v2\n  [*] --> Running\n  Runing --> Done', 'Runing'],
+      class: ['classDiagram\n  class Customer\n  Custmer <|-- Order', 'Custmer'],
+      ER: ['erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  CUSTMER ||--o{ INVOICE : gets', 'CUSTMER'],
+      sequence: ['sequenceDiagram\n  participant Server\n  Alice->>Server: hi\n  Sever->>Alice: ok', 'Sever']
+    };
+    for (const [kind, [text, name]] of Object.entries(typos)) {
+      await check(`${kind}: found`, async () => {
+        await type(text);
+        ok((panel() || '').startsWith(`1 possible typo: \u2022 \u201c${name}\u201d`), `the panel says ${panel()}`);
+        $('problem-line').click();
+        equal(source().slice($('code').selectionStart, $('code').selectionEnd), name, 'the selection');
+        equal(source(), text, 'the source');
+      });
+    }
+    for (const [what, text] of Object.entries({
+      'letters and numbers': 'flowchart LR\n  WorkerA --> WorkerB --> Step1 --> Step2 --> Step12 --> Step21',
+      'endings': 'stateDiagram-v2\n  Create --> Created\n  Order --> Orders',
+      'labels of their own': 'flowchart LR\n  trial[Trial run] --> trail[Audit trail]'
+    })) {
+      await check(`${what}: left alone`, async () => { await type(text); equal(panel(), null, 'the panel'); });
+    }
+    await check('Ignore and the switch', async () => {
+      await type(typos.flowchart[0]);
+      $('problem-ignore').click();
+      equal(panel(), null, 'the panel after Ignore');
+      await type(typos.state[0]);
+      ok(panel(), 'another typo is not found');
+      await rendered(() => $('sw-names').click());
+      equal(panel(), null, 'the panel when switched off');
+    });
+  });
+
+  /* ============================================================
+     CONCURRENCY
+     ============================================================ */
+  // Waits until the canvas shows `label`, then makes sure that nothing older replaces it.
+  async function staysOn(label) {
+    await until(() => isSettled() && drawn(label), `"${label}" to be drawn`, 40000);
+    for (let i = 0; i < 40; i++) {
+      await wait(20);
+      ok(drawn(label), `something else replaced "${label}"`);
+    }
+    expectLive();
+    equal($('output').children.length, 1, 'the number of drawings on the canvas');
+    equal(document.querySelectorAll('body > [id^="dms-"], body > [id^="ims-"]').length, 0, 'what renders left behind');
+  }
+  // Resolves as a render starts. It can keep the page busy from then to its end, so polling may miss it.
+  const renderStart = () => new Promise((resolve) => {
+    const watch = new MutationObserver(() => { if (liveState() === 'busy') { watch.disconnect(); resolve(); } });
+    watch.observe($('live'), { attributes: true });
+  });
+  // The same source and settings drawn again, with nothing else going on.
+  async function matchesCleanRender() {
+    const before = markup();
+    const text = source();
+    await type('');
+    await type(text);
+    equal(before === markup(), true, 'being the drawing these settings give');
+  }
+
+  test('Concurrency: edits overtake renders', {}, async (check) => {
+    await ready();
+    await check('the last of many quick edits', async () => {
+      for (let i = 0; i < 60; i++) { enter(flow(`Edit ${i}.`)); await wait(i % 7 * 5); }
+      await staysOn('Edit 59.');
+    });
+    await check('a small diagram typed while a large one renders', async () => {
+      const started = renderStart();
+      enter(big('Large'));
+      await started;
+      enter(flow('Small'));
+      await staysOn('Small');
+    });
+    await check('an error that is already fixed', async () => {
+      for (let i = 0; i < 10; i++) { enter(flow('Broken') + '\n  ??? ['); await wait(i * 20); enter(flow(`Fixed ${i}.`)); await wait(i * 20); }
+      await staysOn('Fixed 9.');
+    });
+    await check('a template chosen while the previews load', async () => {
+      await rendered(() => giveFile('a.mmd', SMALL));
+      $('btn-templates').click();
+      await until(() => document.querySelectorAll('#tpl-grid .tpl-thumb svg[viewBox]').length > 2, 'the first previews');
+      document.querySelector('[data-tpl="pie"]').click();
+      await staysOn('Feature requests');
+    });
+  });
+
+  // The first diagram laid out by ELK has to load ELK, which gives time to overtake it half way.
+  test('Concurrency: an overtaken render is never shown', { saved: { uiTheme: 'dark' } }, async (check) => {
+    await ready();
+    await check('a slow one, overtaken by a quick one', async () => {
+      const started = renderStart();
+      enter('---\nconfig:\n  layout: elk\n---\n' + big('Slow', 120));
+      await started;
+      await wait(0);
+      ok(!drawn('Slow'), 'the slow render was over too soon for this test');
+      let late = 0;
+      new MutationObserver(() => { if (drawn('Slow')) late++; }).observe($('output'), { childList: true });
+      enter(flow('Quick'));
+      setTheme('neo-dark');   // starts the next render at once
+      await staysOn('Quick');
+      equal(late, 0, 'the times the old diagram was shown');
+      await matchesCleanRender();
+    });
+  });
+
+  // Counts what the engine is asked to do, and makes an edit arrive while it is busy: the edit has to
+  // wait, as a key press would, until the editor pauses.
+  async function watchEngine() {
+    const block = $('mermaid-modules');
+    const engine = (await import(block.dataset.base + block.dataset.entry)).default;
+    const seen = { prepare: [], render: [] };
+    const during = {};
+    for (const stage of ['prepare', 'render']) {
+      const work = engine[stage];
+      engine[stage] = function (...args) {
+        seen[stage].push(args[stage === 'render' ? 1 : 0]);
+        if (during[stage]) {
+          const { port1, port2 } = new MessageChannel();
+          const edit = during[stage];
+          delete during[stage];
+          port1.onmessage = () => { port1.close(); edit(); };
+          port2.postMessage(null);
+        }
+        return work.apply(this, args);
+      };
+    }
+    const of = (stage, text) => seen[stage].filter((src) => src === text).length;
+    return { during, counts: (text) => [of('prepare', text), of('render', text)] };
+  }
+  test('Concurrency: outdated work is dropped', {}, async (check) => {
+    await ready();
+    await wait(2500);   // the theme samples, which are drawn once
+    const engine = await watchEngine();
+    const typo = (label) => flow(label) + '\n  Core --> WorkerA[Reader]\n  WrokerA --> Queue';
+    const fixed = (label) => typo(label).replace('WrokerA', 'WorkerA');
+    const titles = [];
+    const watch = new MutationObserver(() => titles.push(isOpen('problem') ? $('problem-title').textContent : ''));
+    watch.observe($('problem'), { attributes: true, childList: true, characterData: true, subtree: true });
+
+    await check('a render parses and draws once', async () => {
+      await type(flow('Once'));
+      equal(engine.counts(flow('Once')), [1, 1], 'the times it was parsed and drawn');
+    });
+    await check('an edit while it is parsed stops the drawing', async () => {
+      engine.during.prepare = () => enter(flow('Newer'));
+      enter(flow('Older'));
+      await staysOn('Newer');
+      equal([engine.counts(flow('Older')), engine.counts(flow('Newer'))], [[1, 0], [1, 1]], 'the times each was parsed and drawn');
+    });
+    await check('an edit that is undone at once does not', async () => {
+      engine.during.prepare = () => { enter(flow('Typed')); enter(flow('Same')); };
+      enter(flow('Same'));
+      await staysOn('Same');
+      ok(engine.counts(flow('Same'))[1] >= 1, 'it was not drawn');
+      equal(engine.counts(flow('Typed')), [0, 0], 'the times the other was parsed and drawn');
+    });
+    await check('an edit while it is drawn stops the check of its names', async () => {
+      titles.length = 0;
+      engine.during.render = () => enter(fixed('Names'));
+      enter(typo('Names'));
+      await until(() => source() === fixed('Names'), 'the edit');
+      await staysOn('Names');
+      equal([engine.counts(typo('Names')), titles.filter(Boolean)], [[1, 1], []], 'the drawings, and the typos reported');
+    });
+    await check('a typo stays on show while other text is edited', async () => {
+      await type(typo('Shown'));
+      equal($('problem-title').textContent, '1 possible typo', 'the warning');
+      titles.length = 0;
+      engine.during.render = () => enter(typo('Shown again'));
+      enter(typo('Shown then'));
+      await until(() => source() === typo('Shown again'), 'the edit');
+      await until(() => isSettled() && drawn('Shown again'), 'the new text to be drawn');
+      equal([isOpen('problem'), titles.filter((t) => t !== '1 possible typo')], [true, []], 'the warning, and the times it went away');
+    });
+    watch.disconnect();
+  });
+
+  test('Concurrency: settings do not mix', { saved: { uiTheme: 'dark' } }, async (check) => {
+    await ready();
+    await check('themes switched faster than they render', async () => {
+      enter(big('Themed', 60));
+      for (let round = 0; round < 3; round++) for (const id of THEMES.dark) { setTheme(id); await wait(round * 15); }
+      setTheme('neo-dark');
+      await staysOn('Themed');
+      equal($('style-name').textContent, 'Neo Dark', 'the theme');
+      await matchesCleanRender();
+    });
+    await check('light and dark switched back and forth', async () => {
+      enter(big('Switched', 60));
+      for (let i = 0; i < 9; i++) { $('btn-theme').click(); await wait(i * 8); }
+      await staysOn('Switched');
+      equal([uiMode(), $('canvas').dataset.backdrop], ['light', 'light'], 'the mode');
+      await matchesCleanRender();
+    });
+    await check('text and image exports during edits', async () => {
+      outbox.length = 0;
+      clearToasts();
+      await type(flow('Before'));
+      command('export.copyText');
+      enter(flow('During'));
+      command('export.text');
+      command('export.copySvg');
+      enter(flow('After'));
+      await staysOn('After');
+      await until(() => outbox.length === 3, 'the three exports');
+      const texts = await Promise.all((await Promise.all(outbox)).map((o) => o.blob.text()));
+      ok(texts.some((t) => /Before/.test(t)) && texts.some((t) => /During/.test(t)), 'the text exports are not of the source at the time');
+      ok(texts.some((t) => t.startsWith('<svg') && /After/.test(t)), 'the image is not of the current source');
+      await matchesCleanRender();
+    });
+  });
+
+  /* ============================================================
+     RUNNING
+     ============================================================ */
+  const query = new URLSearchParams(location.search);
+  const current = query.has('test') ? tests[Number(query.get('test'))] : null;
+  // Nothing here may touch the page's storage: this runs so early that the browser can hand out
+  // storage that is empty and isn't kept. The runner puts each test's draft in place beforehand.
+  const step = Number(location.hash.replace('#step-', ''));
+  const broken = [];   // errors nothing caught
+  if (current) {
+    window.addEventListener('error', (e) => broken.push(`error: ${e.message}`));
+    window.addEventListener('unhandledrejection', (e) => broken.push(`unhandled rejection: ${(e.reason && e.reason.message) || e.reason}`));
+    catchOutput();
+
+    if (current.options.before) current.options.before();
+  }
+
+  window.mermaidacTests = {
+    step,
+    prepare(index) {
+      const { saved: start, before } = tests[index].options;
+      localStorage.clear();
+      sessionStorage.clear();
+      if (typeof start === 'string') localStorage.setItem(STORAGE_KEY, start);
+      else if (start || !before) localStorage.setItem(STORAGE_KEY, JSON.stringify({ showStart: false, ...start }));
+      return 'true';
+    },    list: () => JSON.stringify(tests.map((t, index) => ({ index, name: t.name, steps: t.steps.length }))),
+    async run() {
+      const results = [];
+      const attempt = async (name, fn) => {
+        try { await fn(); results.push({ name }); } catch (err) { results.push({ name, error: (err && err.message) || String(err) }); }
+      };
+      if (document.readyState !== 'complete') await new Promise((resolve) => window.addEventListener('load', resolve, { once: true }));
+      try { await current.steps[step](attempt); } catch (err) { results.push({ name: `step ${step + 1}`, error: (err && err.message) || String(err) }); }
+      await attempt('no errors in the page', () => equal(broken, [], 'the list of errors'));
+      await attempt('no network requests', () =>
+        equal(performance.getEntriesByType('resource').map((e) => e.name).filter((n) => !/^(?:blob|data):/.test(n)), [], 'the list of requests'));
+      // The page saves its draft as it closes, which can be after the next test has started.
+      if (step === current.steps.length - 1) Storage.prototype.setItem = () => {};
+      return JSON.stringify(results);
+    }
+  };
+})();

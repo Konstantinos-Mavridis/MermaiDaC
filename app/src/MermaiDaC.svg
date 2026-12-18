@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="512" height="512" role="img" aria-labelledby="title">
+  <title id="title">MermaiDaC</title>
+  <!-- A mermaid's tail. MermaiDaC.html has the same drawing in its header, About box and tab icon. -->
+  <defs>
+    <linearGradient id="sea" x1=".08" y1="0" x2=".85" y2="1"><stop offset="0" stop-color="#58ecca"/><stop offset=".5" stop-color="#1fb1b5"/><stop offset="1" stop-color="#145f92"/></linearGradient>
+    <linearGradient id="fold" x1="1" y1="0" x2=".1" y2="1"><stop offset="0" stop-color="#d9fff5"/><stop offset="1" stop-color="#93e3da"/></linearGradient>
+  </defs>
+  <rect width="32" height="32" rx="7.5" fill="url(#sea)"/>
+  <path fill="#fff" d="M16 10C14.800 7.400 12.600 6.300 10 6.400C7.200 6.500 5 5.900 3.300 4.600C2.800 4.300 2.500 4.500 2.500 5C2.600 9.200 5.200 12.600 9 13.900C12.200 15 13.500 16.800 13.500 19.300C13.500 22.300 12.200 24.500 10.300 26.600C12 27.700 13.900 28.200 16 28.200Z"/>
+  <path fill="url(#fold)" d="M16 10C17.200 7.400 19.400 6.300 22 6.400C24.800 6.500 27 5.900 28.700 4.600C29.200 4.300 29.500 4.500 29.500 5C29.400 9.200 26.800 12.600 23 13.900C19.800 15 18.500 16.800 18.500 19.300C18.500 22.300 19.800 24.500 21.700 26.600C20 27.700 18.100 28.200 16 28.200Z"/>
+</svg>

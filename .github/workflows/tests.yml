@@ -1,0 +1,45 @@
+# Builds the page and runs the regression tests on every push to main and every pull request,
+# so a problem shows up before a release. The release workflow runs the same tests again.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # Pinned to a commit, so a moved tag can't change what runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the page
+        run: |
+          .\app\build-MermaiDaC.bat
+          exit $LASTEXITCODE
+
+      - name: Check that it draws diagrams
+        run: |
+          .\app\check-MermaiDaC.bat
+          exit $LASTEXITCODE
+
+      - name: Run the regression tests
+        run: |
+          .\app\test-MermaiDaC.bat
+          exit $LASTEXITCODE

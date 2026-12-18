@@ -1,0 +1,80 @@
+# Makes a draft release from a version tag (v1.0.0): builds the single page, checks that it
+# works, runs the regression tests and attaches it. Nothing is public until you publish the
+# draft on GitHub.
+#
+# Started by hand (Actions > Release > Run workflow) it only builds, checks and tests.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write   # to make the release
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # Pinned to a commit, so a moved tag can't change what runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that the tag matches the version in the source
+        if: github.ref_type == 'tag'
+        run: |
+          $version = [regex]::Match((Get-Content app/src/MermaiDaC.js -Raw), "const VERSION = '([^']+)'").Groups[1].Value
+          if ($env:GITHUB_REF_NAME -cne "v$version") { throw "The tag is $env:GITHUB_REF_NAME, but VERSION in app/src/MermaiDaC.js is '$version'." }
+
+      - name: Build the page
+        run: |
+          .\app\build-MermaiDaC.bat
+          exit $LASTEXITCODE
+
+      - name: Check that it draws diagrams
+        run: |
+          .\app\check-MermaiDaC.bat
+          exit $LASTEXITCODE
+
+      - name: Run the regression tests
+        run: |
+          .\app\test-MermaiDaC.bat
+          exit $LASTEXITCODE
+
+      - name: Make the draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $page = 'app/dist/MermaiDaC.html'
+          $hash = (Get-FileHash $page -Algorithm SHA256).Hash.ToLower()
+          $mermaid = @((Get-Content app/third-party/third-party.json -Raw | ConvertFrom-Json).libraries)[0].version
+          @"
+          Download **MermaiDaC.html** and open it in your browser. It is the whole editor in one file, with Mermaid $mermaid, its plugins and icon packs inside: nothing to install, and no network needed.
+
+          SHA-256 of ``MermaiDaC.html``: ``$hash``
+          "@ | Set-Content notes.md
+
+          # Run again for the same tag: replace the file in the draft, but never in a published release.
+          $existing = gh release view $tag --json isDraft --jq .isDraft 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            if ($existing -ne 'true') { throw "$tag is already published. Use a new version." }
+            gh release upload $tag $page --clobber
+            if ($LASTEXITCODE -eq 0) { gh release edit $tag --notes-file notes.md }
+            exit $LASTEXITCODE
+          }
+          $options = @('--draft', '--verify-tag', '--title', "MermaiDaC $($tag.Substring(1))", '--notes-file', 'notes.md')
+          if ($tag.Contains('-')) { $options += '--prerelease' }   # such as v1.1.0-beta.1
+          gh release create $tag $page @options
+          exit $LASTEXITCODE

@@ -1,0 +1,72 @@
+# Puts the editor online with GitHub Pages: the MermaiDaC.html attached to a release,
+# unchanged, as the site's home page. It runs when a release is published, for that release
+# (a prerelease doesn't count), or by hand for the latest one: Actions > Pages > Run workflow.
+#
+# It needs two settings on GitHub: Settings > Pages > Source: GitHub Actions, and
+# Settings > Environments > github-pages must allow tags that match v*.
+name: Pages
+
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pages
+
+# Two jobs, because GitHub often can't find a page that was uploaded a second earlier
+# (https://github.com/actions/deploy-pages/issues/451). Starting the second job gives it time.
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read    # to download the release
+    steps:
+      - name: Get the page from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          # The release just published. GitHub can take a minute to call it the latest one.
+          RELEASED: ${{ github.event.release.tag_name }}
+        run: |
+          tag=${RELEASED:-$(gh release view --json tagName --jq .tagName)}
+          mkdir site
+          gh release download "$tag" --pattern MermaiDaC.html --output site/index.html
+          if ! grep -qF "const VERSION = '${tag#v}';" site/index.html; then
+            echo "::error::The page in release $tag is not version ${tag#v}."
+            exit 1
+          fi
+          echo "Publishing MermaiDaC ${tag#v}" | tee -a "$GITHUB_STEP_SUMMARY"
+          sha256sum site/index.html | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Pinned to commits, so a moved tag can't change what runs here.
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
+  deploy:
+    needs: upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      pages: write      # to publish the site
+      id-token: write   # to prove to Pages that this workflow is publishing it
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url || steps.retry.outputs.page_url }}
+    steps:
+      # If the page still can't be found, a failure gets one more try.
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        id: deploy
+        continue-on-error: true
+
+      - name: Wait before trying again
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 60
+
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        id: retry
+        if: steps.deploy.outcome == 'failure'
