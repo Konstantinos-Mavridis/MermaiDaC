@@ -1287,6 +1287,249 @@
   }
 
   /* ============================================================
+     EDITING ON THE CANVAS
+     ============================================================ */
+  const toolsFor = () => (isOpen('shape-tools') ? ['shape-label', 'shape-rename', 'shape-uses'].filter(isOpen).map((id) => $(id).textContent) : []);
+  const formError = () => $('shape-error').textContent;
+  // Clicks a shape, then one of its tools.
+  async function open(id, button) {
+    clickAt(pointOn(id));
+    $(button).click();
+    await until(() => isOpen('shape-form'), 'the field');
+  }
+  function write(text) {
+    $('shape-field').value = text;
+    $('shape-field').dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  // Types into the field that is open, and waits until it is accepted or refused.
+  async function fill(text) {
+    await until(() => isOpen('shape-form'), 'the field');
+    $('live').dataset.state = 'awaited';
+    write(text);
+    $('shape-form').requestSubmit();
+    await until(() => !isOpen('shape-form') || formError(), 'the answer');
+    if (formError()) { $('live').dataset.state = 'ok'; return formError(); }
+    await until(isSettled, 'the render');
+    return '';
+  }
+  async function undo() {
+    $('code').focus();
+    await rendered(() => document.execCommand('undo'));
+  }
+  const shapeIds = () => [...new Set([...drawing().querySelectorAll('[data-ast]')].map((el) => el.dataset.ast))];
+
+  // What can be edited in each template: names, the labels of shapes, and those of links.
+  const EDITABLE = {
+    'flowchart': 'label link name', 'icons-math': 'label link name', 'layout-elk': 'label link name', 'layout-grid': 'label link name',
+    'sketch': 'label link name', 'swimlane': 'label link name', 'agentflow': 'label link name', 'sequence': 'label link name',
+    'zenuml': 'label link name', 'class': 'label link name', 'c4': 'label link name', 'state': 'link name', 'er': 'label link name',
+    'journey': 'label name', 'architecture': 'label name', 'block': 'label name', 'mindmap': 'label name', 'layout-tidy': 'label name',
+    'gantt': 'label name', 'kanban': 'label name', 'radar': 'label name', 'venn': 'label name', 'wardley': 'label name',
+    'requirement': 'name', 'usecase': 'label name', 'eventmodeling': 'label name',
+    'tree': 'name', 'treemap': 'name', 'gitgraph': 'name', 'pie': 'name', 'sankey': 'name', 'railroad': 'name',
+    'packet': 'label', 'timeline': 'label', 'xychart': 'label', 'quadrant': 'label', 'ishikawa': 'label', 'cynefin': 'label link',
+    'json': '', 'yaml': ''
+  };
+  test('Editing: every template', still('dark'), async (check) => {
+    await ready();
+    for (const id of Object.keys(TEMPLATES)) {
+      await check(id, async () => {
+        await openTemplate(id);
+        const original = source();
+        const before = shapeIds().length;
+        const first = {};
+        for (const shape of shapeIds()) {
+          const point = pointOn(shape);
+          if (!point) continue;
+          clickAt(point);
+          if (isOpen('shape-tools') && isOpen('shape-rename')) first.name = first.name || shape;
+          if (isOpen('shape-tools') && isOpen('shape-label')) first[/>/.test(shape) ? 'link' : 'label'] = first[/>/.test(shape) ? 'link' : 'label'] || shape;
+        }
+        for (const [what, shape] of Object.entries(first)) {
+          clickAt(pointOn(shape));
+          const uses = what === 'name' && isOpen('shape-uses') ? parseInt($('shape-uses').textContent, 10) : 1;
+          $(what === 'name' ? 'shape-rename' : 'shape-label').click();
+          const was = $('shape-field').value;
+          const now = id === 'eventmodeling' && what === 'name' ? '779' : 'Zz9';   // its frames have numbers
+          equal(await fill(now), '', `the answer to changing ${shape} from "${was}"`);
+          expectLive(`${id} with a new ${what}`);
+          equal(source().split(now).length - 1, uses, `the number of changes to ${shape}`);
+          equal(shapeIds().length, before, 'the number of shapes');
+          await undo();
+          equal(source() === original, true, `the text being the same after undoing a new ${what}`);
+        }
+        equal(Object.keys(first).sort().join(' '), EDITABLE[id], 'what can be edited');
+      });
+    }
+  });
+
+  const DESIGN = 'flowchart LR\n  %% Core is the heart\n  Api --> Core[Core service]\n  Core -->|reads| Db[(Core db)]\n  Api & Core --> Log\n'
+    + '  subgraph S [Runtime]\n    Core\n  end\n  S --> Out\n  style Core fill:#f96\n  class Core hot\n  classDef hot stroke:red\n  click Core "https://example.com"';
+  test('Editing: names', still('dark'), async (check) => {
+    await ready();
+    await type(DESIGN);
+    await check('the tools for a shape', () => {
+      clickAt(pointOn('n:Core'));
+      equal(toolsFor(), ['Edit label', 'Rename', '7 uses'], 'the tools');
+      const [tools, shape, box] = [$('shape-tools'), shapes('n:Core')[0], $('canvas')].map((el) => el.getBoundingClientRect());
+      ok(tools.left >= box.left && tools.right <= box.right && tools.top >= box.top && (tools.bottom <= shape.top || tools.top >= shape.bottom), 'they cover the shape or are cut off');
+    });
+    await check('a rename reaches every mention, and no other text', async () => {
+      await open('n:Core', 'shape-rename');
+      equal([$('shape-field').value, $('shape-field-name').textContent, isOpen('shape-tools')], ['Core', 'Rename in 7 places', false], 'the field');
+      clearToasts();
+      equal(await fill('Engine'), '', 'the answer');
+      equal(source(), 'flowchart LR\n  %% Core is the heart\n  Api --> Engine[Core service]\n  Engine -->|reads| Db[(Core db)]\n  Api & Engine --> Log\n'
+        + '  subgraph S [Runtime]\n    Engine\n  end\n  S --> Out\n  style Engine fill:#f96\n  class Engine hot\n  classDef hot stroke:red\n  click Engine "https://example.com"', 'the text');
+      expectLive();
+      ok(toasts().some((t) => /Renamed in 7 places/.test(t)) && toasts().some((t) => /still in other text, such as on line 3/.test(t)), `the messages are ${toasts()}`);
+      equal(selected(), 'Engine', 'the selection');
+    });
+    await check('one undo takes it all back', async () => { await undo(); equal(source(), DESIGN, 'the text'); });
+    await check('a group, with the link from it', async () => {
+      await open('s:S', 'shape-rename');
+      equal(await fill('Platform'), '', 'the answer');
+      ok(/subgraph Platform \[Runtime\]/.test(source()) && /Platform --> Out/.test(source()), 'a mention was missed');
+      await undo();
+    });
+    await check('a name that is taken, or that can not be one', async () => {
+      const before = source();
+      await open('n:Core', 'shape-rename');
+      ok(/already used/.test(await fill('Db')), 'it can be given twice');
+      for (const bad of ['a b', 'end', 'x[y]', 'x --> y', '%%', '"q"']) ok(/can.t be used/.test(await fill(bad)), `"${bad}" was taken: ${source()}`);
+      ok(isOpen('shape-form'), 'the field has gone');
+      press('Escape', $('shape-field'));
+      equal([isOpen('shape-form'), isOpen('shape-tools'), source() === before], [false, true, true], 'the field, the tools and the text after Escape');
+      press('Escape');
+      equal([isOpen('shape-tools'), marked()], [false, []], 'the tools and marks after another');
+    });
+    await check('an unchanged or empty name changes nothing', async () => {
+      for (const same of ['Core', '  ']) {
+        await open('n:Core', 'shape-rename');
+        write(same);
+        $('shape-form').requestSubmit();
+        await until(() => !isOpen('shape-form'), 'the field to close');
+        equal(source(), DESIGN, 'the text');
+      }
+    });
+    await check('a class keeps its members, and says where its name is left', async () => {
+      await type('classDiagram\n  Api <|-- Core\n  class Core {\n    +Core parent\n  }\n  note for Core "n"\n  style Core fill:#f96');
+      await open('n:Core', 'shape-rename');
+      clearToasts();
+      equal(await fill('Engine'), '', 'the answer');
+      equal(source(), 'classDiagram\n  Api <|-- Engine\n  class Engine {\n    +Core parent\n  }\n  note for Engine "n"\n  style Engine fill:#f96', 'the text');
+      ok(toasts().some((t) => /such as on line 4/.test(t)), `the messages are ${toasts()}`);
+    });
+    await check('the uses, one after the other', async () => {
+      await type(DESIGN);
+      clickAt(pointOn('n:Core'));
+      const seen = [];
+      for (let i = 0; i < 8; i++) {
+        $('shape-uses').click();
+        await wait(20);
+        seen.push($('code').selectionStart);
+        equal([selected(), glowing(), $('shape-uses').textContent], ['Core', ['n:Core'], `${i % 7 + 1} of 7 uses`], 'the use');
+      }
+      equal([new Set(seen).size, seen[7] === seen[0], marked()], [7, true, [3, 4, 5, 7, 10, 11, 13]], 'the places and the marked lines');
+    });
+  });
+
+  test('Editing: labels', still('light'), async (check) => {
+    await ready();
+    const label = async (id, text, from = DESIGN) => {
+      if (source() !== from) await type(from);
+      await open(id, 'shape-label');
+      return fill(text);
+    };
+    const line = (n) => source().split('\n')[n - 1].trim();
+    await check('a label, also with characters that need quotes', async () => {
+      await type(DESIGN);
+      const count = shapeIds().length;
+      for (const [text, written] of [['Engine', 'Core[Engine]'], ['Core (v2)', 'Core["Core (v2)"]'], ['a "b" [c]', 'Core["a #quot;b#quot; [c]"]'], ['100% | fast; ok', null], ['\u0395\u03bb\u03bb\u03b7\u03bd\u03b9\u03ba\u03ac', 'Core[\u0395\u03bb\u03bb\u03b7\u03bd\u03b9\u03ba\u03ac]']]) {
+        equal(await label('n:Core', text), '', `the answer to "${text}"`);
+        if (written) equal(line(3), 'Api --> ' + written, 'the line');
+        expectLive();
+        ok(drawn(text), `the drawing does not say "${text}"`);
+        equal(shapeIds().length, count, 'the number of shapes');
+      }
+    });
+    await check('a quoted label stays quoted', async () => {
+      equal(await label('n:A', 'New', 'flowchart LR\n  A["Old (1)"] --> B'), '', 'the answer');
+      equal(line(2), 'A["New"] --> B', 'the line');
+    });
+    await check('the label of a link', async () => {
+      equal(await label('e:Core>Db', 'writes'), '', 'the answer');
+      equal(line(4), 'Core -->|writes| Db[(Core db)]', 'the line');
+    });
+    await check('a first label, for a shape and for a link', async () => {
+      clickAt(pointOn('n:Api'));
+      equal($('shape-label').textContent, 'Add label', 'the button');
+      equal(await label('n:Api', 'The API'), '', 'the answer');
+      equal(line(3), 'Api[The API] --> Core[Core service]', 'the line');
+      equal(await label('e:Api>Core', 'calls (2)'), '', 'the answer');
+      equal(line(3), 'Api -->|"calls (2)"| Core[Core service]', 'the line');
+      equal(await label('e:s1>s2', 'go', 'stateDiagram-v2\n  s1 --> s2'), '', 'the answer');
+      equal(line(2), 's1 --> s2 : go', 'the line');
+      equal(await label('p:A', 'Anna', 'sequenceDiagram\n  participant A\n  A->>B: hi'), '', 'the answer');
+      equal(line(2), 'participant A as Anna', 'the line');
+    });
+    await check('double-click on a shape, and on empty canvas', async () => {
+      await type(DESIGN);
+      const at = (point) => document.elementFromPoint(...point).dispatchEvent(new MouseEvent('dblclick', { clientX: point[0], clientY: point[1], bubbles: true }));
+      at(pointOn('n:Db'));
+      await until(() => isOpen('shape-form'), 'the field');
+      equal([$('shape-field').value, document.activeElement.id], ['Core db', 'shape-field'], 'the field');
+      press('Escape', $('shape-field'));
+      $('zoom-in').click();
+      const zoomed = $('zoom-label').textContent;
+      const box = $('viewport').getBoundingClientRect();
+      at([box.left + 4, box.top + 4]);
+      ok($('zoom-label').textContent !== zoomed && !isOpen('shape-form'), 'it does not fit the view');
+    });
+    await check('clicking another shape keeps what was typed', async () => {
+      await open('n:Core', 'shape-label');
+      write('Typed');
+      const point = pointOn('n:Log');
+      // A page without focus, such as one in a headless browser, doesn't get the event.
+      await rendered(() => { $('shape-field').blur(); $('shape-field').dispatchEvent(new FocusEvent('blur')); clickAt(point); });
+      equal([line(3), isOpen('shape-form')], ['Api --> Core[Typed]', false], 'the line and the field');
+    });
+    await check('from the keyboard, at the cursor', async () => {
+      await type(DESIGN);
+      const alt = (code) => window.dispatchEvent(new KeyboardEvent('keydown', { key: code, code, altKey: true, bubbles: true, cancelable: true }));
+      cursorAt('Db[');
+      alt('KeyL');
+      equal(await fill('Store'), '', 'the answer');
+      cursorAt('Db[');
+      alt('KeyR');
+      equal(await fill('Data'), '', 'the answer');
+      equal(line(4), 'Core -->|reads| Data[(Store)]', 'the line');
+      cursorAt('Core[');
+      alt('KeyU');
+      await until(() => selected() === 'Core', 'the next use');
+    });
+    await check('canvas only: edited there, and undone later', async () => {
+      await type(DESIGN);
+      choose('seg-layout', 'preview');
+      equal(await label('n:Core', 'Alone'), '', 'the answer');
+      equal([line(3), chosen('seg-layout'), $('workspace').dataset.layout], ['Api --> Core[Alone]', 'preview', 'preview'], 'the line and the layout');
+      choose('seg-layout', 'split');
+      await undo();
+      equal(source(), DESIGN, 'the text after undo');
+    });
+    await check('not while the text has an error', async () => {
+      await type(DESIGN);
+      clickAt(pointOn('n:Core'));
+      await type(DESIGN + '\n  ??? [');
+      clickAt(pointOn('n:Core'));
+      clearToasts();
+      $('shape-label').click();
+      await until(() => toasts().some((t) => /Fix the error first/.test(t)), 'the message');
+      equal(isOpen('shape-form'), false, 'the field being open');
+    });
+  });
+
+  /* ============================================================
      ERRORS AND WARNINGS
      ============================================================ */
   test('Errors: shown and recovered from', {}, async (check) => {

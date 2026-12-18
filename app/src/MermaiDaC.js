@@ -1906,6 +1906,7 @@ flowchart LR
     if (view.auto) fitView({ animate: false });
     else applyView();
     followCursor(true);
+    if (picked) pick(diagramLinks() && links.places.has(picked) ? picked : '');
   }
 
   // Mermaid renders anyway when it ignores or replaces part of a diagram, and says so in
@@ -2158,7 +2159,7 @@ flowchart LR
     lastRenderMs = elapsed;
     failed = failure ? input : null;
     if (failure) { showRenderError(failure, src); return; }
-    shown = { ...input, parsed };
+    shown = { ...input, parsed, type: result.diagramType };
     showDiagram(result, elapsed, lookalikes);
   }
 
@@ -2323,6 +2324,7 @@ flowchart LR
     canvasEl.style.setProperty('--gs', gs.toFixed(2) + 'px');
     canvasEl.style.setProperty('--gx', (((view.x % gs) + gs) % gs).toFixed(2) + 'px');
     canvasEl.style.setProperty('--gy', (((view.y % gs) + gs) % gs).toFixed(2) + 'px');
+    placeTools();
   }
 
   function setView(x, y, z, animate) {
@@ -2447,7 +2449,11 @@ flowchart LR
     if (isClick) showSource(shapeNear(e.clientX, e.clientY), e.pointerType !== 'touch');
   });
   viewportEl.addEventListener('pointercancel', endPointer);
-  viewportEl.addEventListener('dblclick', () => fitView({ cap: 4 }));
+  viewportEl.addEventListener('dblclick', (e) => {
+    const id = shapeNear(e.clientX, e.clientY);
+    if (id) editShape('', id);
+    else fitView({ cap: 4 });
+  });
 
   viewportEl.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -2486,6 +2492,21 @@ flowchart LR
   let glows = [];
   const GLOW = 'drop-shadow(0 0 2px var(--accent)) drop-shadow(0 0 5px var(--accent))';
 
+  // Everything in the syntax tree that has an id and a place in the source.
+  function syntaxNodes(ast) {
+    const nodes = [];
+    const seen = new Set();
+    const todo = [ast];
+    while (todo.length) {
+      const node = todo.pop();
+      if (!node || typeof node !== 'object' || seen.has(node)) continue;
+      seen.add(node);
+      todo.push(...Object.values(node));
+      if (typeof node.id === 'string' && node.range) nodes.push(node);
+    }
+    return nodes;
+  }
+
   function diagramLinks() {
     if (!shown || !shown.parsed) return null;
     if (links && links.shown === shown) return links;
@@ -2496,19 +2517,12 @@ flowchart LR
       if (el.dataset.id && !twins.has(el.dataset.id)) twins.set(el.dataset.id, el.dataset.ast);
     }
     const { ast, symbols = [] } = shown.parsed;
-    const seen = new Set();
-    const todo = [ast];
-    while (todo.length) {
-      const node = todo.pop();
-      if (!node || typeof node !== 'object' || seen.has(node)) continue;
-      seen.add(node);
-      todo.push(...Object.values(node));
-      if (typeof node.id !== 'string' || !node.range) continue;
+    for (const node of syntaxNodes(ast)) {
       // In JSON and YAML, key:a is the whole entry of the value a.
       const owner = [node.id, node.id.replace(/@\d+$/, ''), node.id.replace(/^key:/, '')].find((id) => places.has(id));
       if (!owner) continue;
       const declares = !!(node.keyRange || node.label || node.shape || node.description || node.alias || node.title || node.bodyRange || node.blockRange);
-      places.get(owner).push({ start: node.range.start, end: node.range.end, declares });
+      places.get(owner).push({ start: node.range.start, end: node.range.end, declares, node });
     }
     for (const [id, found] of places) {
       if (!found.length) {   // ZenUML's participants are only among the symbols
@@ -2582,6 +2596,7 @@ flowchart LR
     if (!linked) return;
     for (const row of linked.rows) row.classList.remove('is-linked');
     linked = null;
+    pick('');
   }
 
   // Selects the text that declares a shape. A group can run on for pages: its first line is
@@ -2601,6 +2616,7 @@ flowchart LR
     code.setSelectionRange(start, end);
     linked = { start, end, rows };
     setGlow(id);
+    pick(id);
     updateCursor();
     revealLinked();
   }
@@ -2678,6 +2694,316 @@ flowchart LR
     const y = ((top + bottom) / 2 - box.top - view.y) * scale;
     setView(box.width / 2 - x, box.height / 2 - y, z, true);
   }
+
+  /* ============================================================
+     EDITING ON THE CANVAS — the source stays the only original
+     ============================================================ */
+  // Each action is a small change to the text, which undo takes back. It is tried on a copy first:
+  // only when Mermaid then reads the same elements and links does it reach the editor.
+  const toolsEl = $('shape-tools');
+  const formEl = $('shape-form');
+  const fieldEl = $('shape-field');
+  let picked = '';      // the clicked shape, which the tools are for
+  let editing = null;   // { id, mode: 'name' or 'label', at } while its text is being edited
+
+  // Names that are part of the language: the start and end of states, and Cynefin's five domains.
+  const isFixedName = (s) => s.name === '[*]' || s.kind === 'domain';
+
+  // The names Mermaid found for a shape: every mention of it, in styles and notes as well.
+  function usesOf(id) {
+    const found = (diagramLinks() && links.places.get(id)) || [];
+    const name = id.slice(id.indexOf(':') + 1);
+    const { symbols = [] } = shown.parsed;
+    const own = symbols.find((s) => s.range && s.name && !isFixedName(s) && (s.name === name || name.endsWith('/' + s.name))
+      && found.some((p) => s.range.start >= p.start && s.range.end <= p.end));
+    if (!own) return [];
+    const seen = new Set();
+    return symbols.filter((s) => s.name === own.name && s.range && !seen.has(s.range.start) && seen.add(s.range.start))
+      .map((s) => {
+        // The range of a quoted name has the quotes in it.
+        const at = shown.src.slice(s.range.start, s.range.end).indexOf(s.name);
+        return at === -1 ? null : { name: s.name, start: s.range.start + at, end: s.range.start + at + s.name.length };
+      })
+      .filter(Boolean).sort((a, b) => a.start - b.start);
+  }
+
+  // Where a piece of the syntax tree has its label in the text: { start, end }, without quotes or
+  // brackets. Diagram types report it in different ways, some only as text.
+  function labelIn(node, src) {
+    if (isFixedName({ name: node.name, kind: String(node.type).toLowerCase() })) return null;
+    const text = src.slice(node.range.start, node.range.end);
+    const within = (start, end, words) => {
+      const part = src.slice(start, end);
+      const at = words ? part.indexOf(words) : -1;
+      const m = at !== -1 ? null : /^([^"]*")([^"]*)"[^"]*$/.exec(part) || /^([\s:[({]*)([\s\S]*?)[\s\])}]*$/.exec(part);
+      const from = start + (m ? m[1].length : at);
+      const to = from + (m ? m[2].length : words.length);
+      return to > from && !src.slice(from, to).includes('\n') ? { start: from, end: to } : null;
+    };
+    if (node.macro) {   // C4 has its labels in quotes, among other arguments
+      const quoted = /"([^"\n]+)"/.exec(text);
+      return quoted ? { start: node.range.start + quoted.index + 1, end: node.range.start + quoted.index + 1 + quoted[1].length } : null;
+    }
+    for (const key of ['alias', 'label', 'title', 'description', 'text', 'name']) {
+      const value = node[key];
+      const words = typeof value === 'string' ? value : (value && value.text) || '';
+      const range = (value && (value.range || (typeof value.start === 'number' && value))) || node[key + 'Range'];
+      if (range) return within(range.start, range.end, words);
+      if (!words.trim()) continue;
+      const at = text.lastIndexOf(words.trim());
+      if (at !== -1) return within(node.range.start + at, node.range.start + at + words.trim().length, words.trim());
+    }
+    return null;
+  }
+
+  // Where a label goes when there is none yet. The first way that Mermaid reads as meant is used.
+  function labelSpots(node, type) {
+    const after = node.nameRange && node.nameRange.end;
+    if (['flowchart-v2', 'swimlane', 'agentflow'].includes(type)) {
+      if (node.type === 'Node') return [[after, (t) => `[${t}]`], [after, (t) => `["${t}"]`]];
+      if (node.type === 'Edge' && node.linkRange) {
+        const at = node.linkRange.start + shown.src.slice(node.linkRange.start, node.linkRange.end).trimEnd().length;
+        return [[at, (t) => `|${t}|`], [at, (t) => `|"${t}"|`]];
+      }
+    }
+    if (node.type === 'Participant') return [[after, (t) => ` as ${t}`]];
+    if (node.type === 'Class') return [[after, (t) => `["${t}"]`]];
+    if ((type === 'stateDiagram' && node.type === 'Transition') || (type === 'classDiagram' && node.type === 'Relation')) return [[node.range.end, (t) => ` : ${t}`]];
+    return [];
+  }
+
+  // What can be done with a shape: { uses, label: { node, at }, spots }.
+  function abilities(id) {
+    const uses = usesOf(id);
+    const found = ((diagramLinks() && links.places.get(id)) || []).filter((p) => p.node);
+    const declaration = declarationOf(id);
+    const ordered = [declaration, ...found].filter((p) => p && p.node);
+    for (const p of ordered) {
+      const at = labelIn(p.node, shown.src);
+      // A label that is the name itself is renamed.
+      if (at && !uses.some((u) => at.start >= u.start && at.end <= u.end)) return { uses, label: { node: p.node, at }, spots: [] };
+    }
+    for (const p of ordered) {
+      const spots = labelSpots(p.node, shown.type);
+      if (spots.length) return { uses, label: { node: p.node, at: null }, spots };
+    }
+    return { uses, label: null, spots: [] };
+  }
+
+  // What a diagram is made of, apart from its words: its pieces in order, and which of them, and of
+  // the names, are the same one.
+  function skeleton({ ast, symbols = [] }) {
+    const numbered = () => { const ids = new Map(); return (id) => ids.get(id) ?? (ids.set(id, ids.size), ids.size - 1); };
+    const number = numbered();
+    const nameNumber = numbered();
+    const nodes = syntaxNodes(ast);
+    const known = new Set(nodes.map((n) => n.id));
+    const owner = (id) => { const base = id.replace(/@\d+$/, ''); return known.has(base) ? base : id; };
+    nodes.sort((a, b) => a.range.start - b.range.start || b.range.end - a.range.end || (a.type < b.type ? -1 : a.type > b.type ? 1 : 0));
+    const names = symbols.filter((s) => s.range).sort((a, b) => a.range.start - b.range.start || (a.kind < b.kind ? -1 : 1));
+    return JSON.stringify([nodes.map((n) => n.type + number(owner(n.id))), names.map((s) => s.kind + nameNumber(s.name))]);
+  }
+
+  function withEdits(src, edits) {
+    let out = '';
+    let at = 0;
+    for (const e of edits) { out += src.slice(at, e.start) + e.text; at = e.end; }
+    return out + src.slice(at);
+  }
+
+  // Resolves to the first of several ways to write a change that Mermaid reads as meant, or to null.
+  // `isMeant` gets the new parse and the new text.
+  async function firstThatWorks(ways, isMeant) {
+    const before = skeleton(shown.parsed);
+    for (const edits of ways) {
+      const text = withEdits(shown.src, edits);
+      try {
+        const { parse } = await enqueue(() => { applyConfig(); return mermaid.prepare(text); });
+        if (skeleton(parse) === before && isMeant(parse, text)) return edits;
+      } catch (_) { /* Mermaid can't read it written this way */ }
+    }
+    return null;
+  }
+
+  async function renameWays(id, name) {
+    const uses = usesOf(id);
+    const { symbols = [] } = shown.parsed;
+    if (symbols.some((s) => s.name === name)) return { error: `“${name}” is already used in this diagram` };
+    const edits = await firstThatWorks([uses.map((u) => ({ start: u.start, end: u.end, text: name }))],
+      (parse) => (parse.symbols || []).filter((s) => s.name === name).length >= uses.length && !(parse.symbols || []).some((s) => s.name === uses[0].name));
+    return edits ? { edits } : { error: `“${name}” can’t be used as a name here` };
+  }
+
+  async function labelWays(id, text) {
+    const { label, spots } = abilities(id);
+    const safe = text.replace(/"/g, '#quot;');
+    const { node, at } = label;
+    const ways = at
+      ? (shown.src[at.start - 1] === '"' && shown.src[at.end] === '"' ? [safe] : [text, `"${safe}"`]).map((t) => [{ start: at.start, end: at.end, text: t }])
+      : spots.flatMap(([spot, write]) => [...new Set([text, safe])].map((t) => [{ start: spot, end: spot, text: write(t) }]));
+    const edits = await firstThatWorks(ways, (parse, now) => syntaxNodes(parse.ast).some((n) => {
+      if (n.type !== node.type || n.range.start !== node.range.start) return false;
+      const there = labelIn(n, now);
+      return !!there && [text, safe].includes(now.slice(there.start, there.end));
+    }));
+    return edits ? { edits } : { error: 'This text can’t be written here' };
+  }
+
+  // Waits for a render that is due. False when the drawing doesn't belong to the text as it is now.
+  async function isDrawnAsWritten() {
+    for (let i = 0; i < 5 && hasMermaid && !isCurrentInput(shown) && !isCurrentInput(failed); i++) await renderDiagram();
+    return isCurrentInput(shown);
+  }
+
+  function pick(id) {
+    picked = id;
+    if (editing && editing.id !== id) closeForm();
+    if (!id) { toolsEl.hidden = true; return; }
+    const { uses, label } = abilities(id);
+    $('shape-label').hidden = !label;
+    $('shape-label').textContent = label && !label.at ? 'Add label' : 'Edit label';
+    $('shape-rename').hidden = !uses.length;
+    $('shape-uses').hidden = uses.length < 2;
+    $('shape-uses').textContent = `${uses.length} uses`;
+    toolsEl.hidden = !!editing || !(label || uses.length);
+    placeTools();
+  }
+
+  // Above the shape, or below it where there is no room.
+  function placeTools() {
+    const el = editing ? formEl : toolsEl;
+    if (el.hidden) return;
+    const rects = drawnAs(editing ? editing.id : picked).map((r) => r.getBoundingClientRect()).filter((r) => r.width || r.height);
+    if (!rects.length) return;
+    const box = canvasEl.getBoundingClientRect();
+    const top = Math.min(...rects.map((r) => r.top)) - box.top;
+    const bottom = Math.max(...rects.map((r) => r.bottom)) - box.top;
+    const middle = (Math.min(...rects.map((r) => r.left)) + Math.max(...rects.map((r) => r.right))) / 2 - box.left;
+    const [w, h] = [el.offsetWidth, el.offsetHeight];
+    const y = top - h - 10 >= 8 ? top - h - 10 : bottom + 10;
+    el.style.left = clamp(middle - w / 2, 8, Math.max(8, box.width - w - 8)) + 'px';
+    el.style.top = clamp(y, 8, Math.max(8, box.height - h - 8)) + 'px';
+  }
+
+  // Opens the field for a shape's label or name. Without a mode, whichever it has.
+  async function editShape(mode, id) {
+    if (!(await isDrawnAsWritten())) { toast('Fix the error first: shapes are edited through their text', 'error'); return; }
+    id = id || picked || shapeAtCursor();
+    if (!id || !diagramLinks() || !links.places.has(id)) { toast('The text at the cursor has no shape of its own', 'info'); return; }
+    const { uses, label } = abilities(id);
+    mode = mode || (label ? 'label' : 'name');
+    if (mode === 'name' ? !uses.length : !label) {
+      // A label that is the name itself, or the other way round.
+      mode = mode === 'name' ? 'label' : 'name';
+      if (mode === 'name' ? !uses.length : !label) { toast('This shape has no text that can be edited here', 'info'); return; }
+    }
+    if (state.layout === 'code') setLayout('split');
+    setGlow(id);
+    const at = mode === 'name' ? uses[0] : label.at;
+    editing = { id, mode, was: at ? shown.src.slice(at.start, at.end) : '' };
+    toolsEl.hidden = true;
+    $('shape-field-name').textContent = mode === 'name' ? (uses.length > 1 ? `Rename in ${uses.length} places` : 'Rename') : 'Label';
+    $('shape-error').textContent = '';
+    fieldEl.value = editing.was;
+    formEl.hidden = false;
+    placeTools();
+    fieldEl.focus({ preventScroll: true });
+    fieldEl.select();
+  }
+
+  function closeForm() {
+    editing = null;
+    formEl.hidden = true;
+    if (picked) toolsEl.hidden = false;
+  }
+
+  async function commitForm() {
+    if (!editing || editing.busy) return;
+    const job = editing;
+    const text = fieldEl.value.trim();
+    if (!text || text === job.was) { closeForm(); placeTools(); return; }
+    job.busy = true;
+    const uses = usesOf(job.id);
+    const src = shown.src;
+    const { edits, error } = isCurrentInput(shown)
+      ? await (job.mode === 'name' ? renameWays : labelWays)(job.id, text)
+      : { error: 'The text has changed. Try again.' };
+    job.busy = false;
+    if (job.cancelled) return;
+    const open = editing === job;   // or another shape has been clicked meanwhile
+    if (error || code.value !== src) {
+      const message = error || 'The text has changed. Try again.';
+      if (!open) { toast(message, 'error'); return; }
+      $('shape-error').textContent = message;
+      placeTools();
+      return;
+    }
+    if (open) closeForm();
+    unlinkRows();
+    applyEdits(src, edits);
+    if (job.mode !== 'name') return;
+    toast(`Renamed in ${edits.length} place${edits.length === 1 ? '' : 's'}`);
+    const left = lineWith(uses[0].name);
+    if (left) toast(`“${uses[0].name}” is still in other text, such as on line ${left}`, 'info');
+  }
+
+  // The first line, other than a comment, that has a word. Short ones are too common to mention.
+  function lineWith(word) {
+    if (word.length < 3) return 0;
+    const plain = word.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&');
+    const whole = new RegExp(`(?<![\\p{L}\\p{N}_])${plain}(?![\\p{L}\\p{N}_])`, 'u');
+    return code.value.split('\n').findIndex((line) => !/^\s*%%/.test(line) && whole.test(line)) + 1;
+  }
+
+  // All of it in one step, so that one undo takes it back.
+  function applyEdits(src, edits) {
+    const [first, last] = [edits[0], edits[edits.length - 1]];
+    const text = withEdits(src.slice(first.start, last.end), edits.map((e) => ({ start: e.start - first.start, end: e.end - first.start, text: e.text })));
+    // The browser keeps undo steps only for a text box that is on screen. Nothing is painted in between.
+    const hidden = state.layout === 'preview';
+    if (hidden) workspaceEl.dataset.layout = 'split';
+    edit(first.start, last.end, text, first.start, first.start + first.text.length);
+    if (hidden) { code.blur(); workspaceEl.dataset.layout = 'preview'; }
+  }
+
+  // Goes through the places that mention a shape, and marks all their lines.
+  async function nextUse() {
+    if (!(await isDrawnAsWritten())) { toast('Fix the error first: uses are found in the diagram', 'error'); return; }
+    const id = picked || shapeAtCursor();
+    const uses = id ? usesOf(id) : [];
+    if (!uses.length) { toast('The text at the cursor names nothing in the diagram', 'info'); return; }
+    const at = uses.findIndex((u) => u.start === code.selectionStart && u.end === code.selectionEnd);
+    const use = uses[(at + 1) % uses.length];
+    unlinkRows();
+    const lineAt = (pos) => code.value.slice(0, pos).split('\n').length - 1;
+    const rows = [...new Set([lineAt(use.start), ...uses.map((u) => lineAt(u.start))])].map((n) => edLines.children[n]);
+    for (const row of rows) row.classList.add('is-linked');
+    if (state.layout !== 'preview') code.focus({ preventScroll: true });
+    code.setSelectionRange(use.start, use.end);
+    linked = { start: use.start, end: use.end, rows };
+    setGlow(id);
+    pick(id);
+    $('shape-uses').textContent = `${uses.indexOf(use) + 1} of ${uses.length} uses`;
+    updateCursor();
+    revealLinked();
+  }
+
+  $('shape-label').addEventListener('click', () => editShape('label'));
+  $('shape-rename').addEventListener('click', () => editShape('name'));
+  $('shape-uses').addEventListener('click', nextUse);
+  formEl.addEventListener('submit', (e) => { e.preventDefault(); commitForm(); });
+  formEl.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    if (editing) editing.cancelled = true;
+    closeForm();
+    placeTools();
+  });
+  fieldEl.addEventListener('input', () => { $('shape-error').textContent = ''; });
+  // Going elsewhere keeps what was typed, if it can be used. When only the window loses focus, the
+  // field stays the active one.
+  fieldEl.addEventListener('blur', () => { if (document.activeElement !== fieldEl) commitForm(); });
 
   /* ============================================================
      WORKSPACE LAYOUT & RESIZER
@@ -3818,6 +4144,9 @@ flowchart LR
     { id: 'view.fontUp', group: 'View', title: 'Increase editor font size', run: () => setFontSize(state.fontSize + 1) },
     { id: 'view.fontDown', group: 'View', title: 'Decrease editor font size', run: () => setFontSize(state.fontSize - 1) },
 
+    { id: 'edit.rename', group: 'Edit', title: 'Rename element', sub: 'Everywhere in the diagram', keys: 'Alt+R', run: () => editShape('name') },
+    { id: 'edit.label', group: 'Edit', title: 'Edit label', sub: 'Of the shape at the cursor', keys: 'Alt+L', run: () => editShape('label') },
+    { id: 'edit.uses', group: 'Edit', title: 'Go to the next use', sub: 'Of the element at the cursor', keys: 'Alt+U', run: nextUse },
     { id: 'edit.comment', group: 'Edit', title: 'Toggle comment', keys: 'Mod+/', run: editorActions.toggleComment },
     { id: 'edit.moveUp', group: 'Edit', title: 'Move line up', keys: 'Alt+Up', run: () => editorActions.moveLines(-1) },
     { id: 'edit.moveDown', group: 'Edit', title: 'Move line down', keys: 'Alt+Down', run: () => editorActions.moveLines(1) },
@@ -4046,6 +4375,9 @@ flowchart LR
     Digit3: () => setLayout('preview'),
     Digit0: () => fitView({ cap: 4 }),
     Enter: showInDiagram,
+    KeyR: () => editShape('name'),
+    KeyL: () => editShape('label'),
+    KeyU: nextUse,
     KeyN: newFile,
     KeyZ: toggleWrap
   };
@@ -4058,6 +4390,7 @@ flowchart LR
       if (pop) { closePopover(true); return; }
       const top = modals[modals.length - 1];
       if (top && top.dismiss) top.dismiss();
+      else if (!top) unlinkRows();
       return;
     }
 

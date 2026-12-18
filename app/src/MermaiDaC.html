@@ -183,6 +183,17 @@
             <svg class="ic ic-sm"><use href="#i-alert"/></svg><span id="stale-text"></span>
           </button>
 
+          <div class="shape-tools" id="shape-tools" role="toolbar" aria-label="Selected shape" hidden>
+            <button id="shape-label" type="button" data-tip="Or double-click the shape" data-keys="Alt+L">Edit label</button>
+            <button id="shape-rename" type="button" data-tip="Everywhere in the diagram" data-keys="Alt+R">Rename</button>
+            <button id="shape-uses" type="button" data-tip="Go to the next one" data-keys="Alt+U">Uses</button>
+          </div>
+          <form class="shape-form" id="shape-form" hidden>
+            <label for="shape-field" id="shape-field-name">Label</label>
+            <input id="shape-field" type="text" autocomplete="off" spellcheck="false" aria-describedby="shape-error">
+            <p id="shape-error" role="alert"></p>
+          </form>
+
           <div class="zoombar" role="group" aria-label="Zoom">
             <button id="zoom-out" type="button" aria-label="Zoom out" data-tip="Zoom out" data-keys="-"><svg class="ic ic-sm"><use href="#i-minus"/></svg></button>
             <button id="zoom-label" class="zoom-label" type="button" data-tip="Reset to 100%" data-keys="1">100%</button>
