@@ -328,6 +328,7 @@
       <div class="gallery-head">
         <button class="icon-btn" id="tpl-back" type="button" data-page="detail" aria-label="Back to the library" data-tip="Back" hidden><svg class="ic"><use href="#i-back"/></svg></button>
         <div class="grow">
+          <p id="tpl-from" data-page="detail" hidden></p>
           <h2 id="tpl-heading">Templates and patterns</h2>
           <p id="tpl-intro"></p>
         </div>
@@ -338,16 +339,33 @@
         </label>
         <button class="icon-btn" id="tpl-close" type="button" aria-label="Close templates"><svg class="ic"><use href="#i-x"/></svg></button>
       </div>
-      <div class="tpl-bar" data-page="library">
-        <div class="seg tpl-tabs" id="tpl-tabs" role="radiogroup" aria-label="Library"></div>
-        <div class="tpl-pills" id="tpl-pills" role="radiogroup" aria-label="Families"></div>
+      <div class="tpl-library" data-page="library">
+        <div class="tpl-tabs" id="tpl-tabs" role="radiogroup" aria-label="Catalogues"></div>
+        <div class="tpl-main">
+          <div class="tpl-bar">
+            <p><span id="tpl-about"></span> <cite id="tpl-source"></cite></p>
+            <div class="tpl-pills" id="tpl-pills" role="radiogroup" aria-label="Families"></div>
+          </div>
+          <div class="tpl-grid" id="tpl-grid"></div>
+        </div>
       </div>
-      <div class="tpl-grid" id="tpl-grid" data-page="library"></div>
       <div class="tpl-detail" data-page="detail" hidden>
-        <div class="tpl-stage" id="tpl-stage"></div>
+        <div class="tpl-left">
+          <div class="tpl-stage" id="tpl-stage"></div>
+          <div class="tpl-text">
+            <dl id="tpl-notes">
+              <div><dt>When to use it</dt><dd id="tpl-when"></dd></div>
+              <div><dt>What you gain</dt><dd id="tpl-gains"></dd></div>
+              <div><dt>What it costs</dt><dd id="tpl-costs"></dd></div>
+            </dl>
+            <section id="tpl-see" aria-label="Compare with">
+              <h3>Compare with</h3>
+              <div id="tpl-see-list"></div>
+            </section>
+          </div>
+        </div>
         <div class="tpl-side">
           <div class="tpl-settings">
-            <p id="tpl-when"><b>When to use it</b><span></span></p>
             <form id="tpl-params" autocomplete="off"></form>
             <button class="tpl-reset" id="tpl-reset" type="button" hidden>Back to the example</button>
           </div>
@@ -399,7 +417,7 @@
         </div>
       </div>
       <div class="start-list">
-        <button class="start-opt" type="button" data-start="template"><svg class="ic"><use href="#i-grid"/></svg><span><b>Start from a template</b><small>For every diagram type, and patterns to build with</small></span></button>
+        <button class="start-opt" type="button" data-start="template"><svg class="ic"><use href="#i-grid"/></svg><span><b>Start from a template</b><small>For every diagram type, and patterns for architects</small></span></button>
         <button class="start-opt" type="button" data-start="open"><svg class="ic"><use href="#i-folder"/></svg><span><b>Open a file</b><small>.mmd, .mermaid, .txt, or Markdown with a Mermaid block</small></span><kbd data-keys="Mod+O"></kbd></button>
         <button class="start-opt" type="button" data-start="new"><svg class="ic"><use href="#i-file-plus"/></svg><span><b>New blank diagram</b><small>An empty flowchart to write from scratch</small></span></button>
         <button class="start-opt" type="button" data-start="continue"><svg class="ic"><use href="#i-pencil"/></svg><span><b id="start-continue">Continue</b><small id="start-continue-sub"></small></span><kbd>Esc</kbd></button>

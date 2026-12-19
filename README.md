@@ -25,7 +25,7 @@
   </picture>
 </p>
 
-Write a diagram as text and see it drawn as you type. MermaiDaC is one HTML file of about 4.9 MB with Mermaid 13, all its plugins and two icon libraries already inside, so it works offline and needs no installation, account or server. You can keep it on a USB stick, email it or put it on an intranet page.
+Write a diagram as text and see it drawn as you type. MermaiDaC is one HTML file of about 5 MB with Mermaid 13, all its plugins and two icon libraries already inside, so it works offline and needs no installation, account or server. You can keep it on a USB stick, email it or put it on an intranet page.
 
 ## Get started
 
@@ -49,8 +49,8 @@ You need a current desktop browser. Each release is tested in Microsoft Edge. In
 - Paste a fenced `mermaid` block from Markdown and only the diagram goes in. If a paste or a Markdown file has several, you choose one.
 - A typo check for names: it points out when `WrokerA` may have been meant as `WorkerA`, which Mermaid would draw as a separate node. It never changes your text, and you can turn it off.
 - 40 templates: at least one for every Mermaid 13 diagram type, and examples of the ELK, Grid and Tidy tree layouts and the hand-drawn look
-- [98 patterns](#patterns) to start from or to insert into your diagram, with names, numbers and variants you can change
-- One library for both, with a tab for each kind, a pill for each family, a search over all of them and large previews
+- [147 patterns](#patterns) to compare, start from or insert into your diagram, with names, numbers and variants you can change
+- One library for both, with a catalogue for each field, a pill for each family, a search over all of them and large previews
 - A start screen to pick a template, open a file or start blank; it can be turned off
 - A searchable command palette
 
@@ -75,20 +75,22 @@ You need a current desktop browser. Each release is tested in Microsoft Edge. In
 
 ## Patterns
 
-| Kind | Patterns |
-| --- | --- |
-| **Architecture** | |
-| Enterprise integration | API gateway, enterprise service bus, event bus, message broker |
-| Distributed systems | Saga, CQRS, event sourcing, transactional outbox |
-| Cloud architecture | Multi-region, active-active, disaster recovery |
-| Security | Zero trust, OAuth 2.0, identity federation |
-| Data architecture | Data lakehouse, change data capture, ETL and ELT, stream processing |
-| Software architecture | Hexagonal architecture, clean architecture, domain-driven design |
-| Enterprise architecture | C4 views, application landscape, capability map |
-| **Design patterns** | The 23 of the “Gang of Four”: creational, structural and behavioural |
-| **Integration patterns** | 51 Enterprise Integration Patterns: channels, messages, routing, transformation, endpoints, monitoring and operations |
+The patterns are in catalogues, each with its own scope, from a whole company down to classes. The same idea often has a name in more than one of them, such as Adapter for a class, Channel Adapter for an application and Anticorruption Layer for a model. Each is described where it belongs.
 
-Each pattern says when to use it and has parameters, such as the names of the services or the flow of OAuth, with a preview that follows as you type. **New diagram** starts with it. **Insert into my diagram** adds it at the end of the text:
+| Catalogue | What it is about | Patterns |
+| --- | --- | --- |
+| Enterprise views | A whole company | Capability map, application landscape, C4 views |
+| Architecture styles | The shape of a system | Layered, hexagonal, clean, modular monolith, microkernel, pipeline; service-oriented (ESB), microservices, event-driven, serverless |
+| Domain-Driven Design (Evans) | Models and their limits | 10 strategic, such as bounded context, context map and anticorruption layer; 7 tactical, such as aggregate, value object and domain event |
+| Microservices (Richardson, Nygard) | Services of one system | 15 for access, data, reliability and operation, such as API gateway, saga, CQRS, outbox, circuit breaker and strangler fig |
+| Enterprise Integration Patterns (Hohpe, Woolf) | Messages between systems | 52 for channels, messages, routing, transformation, endpoints and operations |
+| Enterprise application patterns (Fowler) | Layers of one application | 17, such as service layer, domain model, data mapper, unit of work and data transfer object |
+| Design Patterns (the “Gang of Four”) | Classes and objects | All 23: creational, structural and behavioural |
+| Cloud availability | Sites and regions | Multi-region, active-active, disaster recovery |
+| Data architecture | Data for analysis | Data lakehouse, change data capture, ETL and ELT, stream processing |
+| Security | Who may do what | Zero trust, OAuth 2.0, identity federation |
+
+Each pattern says when to use it, what you gain and what it costs. **Compare with** leads to the ones like it, also in other catalogues, and says what the difference is. Parameters, such as the names of the services or the flow of OAuth, change the preview as you type. **New diagram** starts with it. **Insert into my diagram** adds it at the end of the text:
 
 - Where your diagram has an element of the same name already, the pattern links to that one. New elements get names that are still free.
 - Nothing that was there changes, and one undo takes the pattern back.

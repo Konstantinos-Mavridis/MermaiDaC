@@ -297,6 +297,7 @@
      THE PATTERN LIBRARY
      ============================================================ */
   const tab = (id) => document.querySelector(`#tpl-tabs [data-tab="${id}"]`);
+  const showsCards = () => $('tpl-grid').getClientRects().length > 0;
   const searchFor = (text) => { $('tpl-search').value = text; $('tpl-search').dispatchEvent(new Event('input', { bubbles: true })); };
   const previewsDone = () => until(() => !document.querySelector('#tpl-grid .is-loading'), 'the previews', 60000);
   function openPattern(id) {
@@ -335,10 +336,11 @@
     flow: 'flowchart TB\n  Alpha[First one] --> Beta\n  linkStyle 0 stroke:red',
     class: 'classDiagram\n  class Alpha {\n    +int size\n  }\n  Alpha <|-- Beta',
     sequence: 'sequenceDiagram\n  participant Alpha as First one\n  Alpha->>Beta: hello',
+    state: 'stateDiagram-v2\n  state "First one" as Alpha\n  [*] --> Alpha\n  Alpha --> Beta',
     c4: 'C4Context\n  Person(alpha, "Alpha")\n  System(beta, "Beta")\n  Rel(alpha, beta, "Uses")'
   };
   // Each region or area has elements of its own, so these can go in again and again.
-  const APART = ['multi-region', 'active-active', 'disaster-recovery', 'capability-map', 'messaging-bridge'];
+  const APART = ['multi-region', 'active-active', 'disaster-recovery', 'capability-map', 'messaging-bridge', 'bounded-context', 'separate-ways'];
   const GOF = {
     Creational: ['Abstract Factory', 'Builder', 'Factory Method', 'Prototype', 'Singleton'],
     Structural: ['Adapter', 'Bridge', 'Composite', 'Decorator', 'Facade', 'Flyweight', 'Proxy'],
@@ -348,8 +350,34 @@
   test('Patterns: the library', { saved: { uiTheme: 'dark' } }, async (check) => {
     await ready();
     $('btn-templates').click();
-    await check('a tab for each kind', () => {
-      equal([...$('tpl-tabs').children].map((b) => b.textContent), ['Diagram types40', 'Architecture24', 'Design patterns23', 'Integration patterns51'], 'the tabs');
+    const CATALOGUES = {
+      templates: ['Diagram types', 40], enterprise: ['Enterprise views', 3], styles: ['Architecture styles', 10], domain: ['Domain-Driven Design DDD', 17], services: ['Microservices', 15],
+      integration: ['Enterprise Integration Patterns EIP', 52], application: ['Enterprise application patterns PoEAA', 17], design: ['Design Patterns GoF', 23],
+      cloud: ['Cloud availability', 3], data: ['Data architecture', 4], security: ['Security', 3]
+    };
+    await check('the catalogues, each with what it is about', () => {
+      equal([...$('tpl-tabs').children].map((b) => [b.dataset.tab, b.querySelector('b').textContent, Number(b.lastElementChild.textContent)]),
+        Object.entries(CATALOGUES).map(([id, [name, n]]) => [id, name, n]), 'the catalogues');
+      const texts = new Set();
+      for (const id of Object.keys(CATALOGUES)) {
+        tab(id).click();
+        equal(cards().length, CATALOGUES[id][1], `the cards in ${id}`);
+        equal([...$('tpl-pills').children].length > 2, isOpen('tpl-pills'), `the pills for ${id} being there`);
+        ok(id === 'templates' || $('tpl-source').textContent, `${id} does not say where it is from`);
+        texts.add($('tpl-about').textContent);
+      }
+      equal(texts.size, 11, 'the number of introductions');
+    });
+    await check('each pattern is in one catalogue, under a title of its own', () => {
+      const all = PatternLibrary.COLLECTIONS.flatMap((c) => c.groups.flatMap((g) => g.patterns));
+      equal([all.length, new Set(all.map((p) => p.id)).size, new Set(all.map((p) => p.title)).size], [147, 147, 147], 'the patterns, ids and titles');
+    });
+    await check('each pattern can be weighed up and compared', () => {
+      for (const p of PatternLibrary.BY_ID.values()) {
+        for (const part of ['desc', 'when', 'gains', 'costs']) ok(/[.]$/.test(p[part] || ''), `${p.id} has no ${part}, or it is no sentence`);
+        ok(p.see && p.see.length, `${p.id} is not compared with any other`);
+        for (const [other, why] of p.see) ok(PatternLibrary.BY_ID.has(other) && other !== p.id && why, `${p.id} is compared with ${other}`);
+      }
     });
     await check('all design patterns, in their families', () => {
       tab('design').click();
@@ -359,7 +387,7 @@
         equal(titles(), names, family);
       }
     });
-    for (const id of ['architecture', 'design', 'integration']) {
+    for (const id of PatternLibrary.COLLECTIONS.map((c) => c.id)) {
       await check(`${id}: every card has a preview and says what it is`, async () => {
         tab(id).click();
         await previewsDone();
@@ -369,29 +397,54 @@
         }
       });
     }
-    await check('a search looks in all tabs', () => {
+    await check('a search by the name of a catalogue', () => {
+      tab('design').click();
+      searchFor('gof');
+      equal(cards().length, 23, 'the number of patterns');
+      searchFor('');
+    });
+    await check('a search looks in all catalogues', () => {
       tab('design').click();
       searchFor('router');
-      ok($('tpl-grid').textContent.includes('No patterns in Design patterns match'), 'nothing says that no pattern matches');
+      ok($('tpl-grid').textContent.includes('No patterns in Design Patterns match'), 'nothing says that no pattern matches');
       const other = $('tpl-grid').querySelector('[data-tab="integration"]');
       other.click();
       ok(cards().some((c) => c.dataset.tpl === 'pattern/content-based-router'), 'the router is not found');
-      equal(cards().length, Number(tab('integration').lastElementChild.textContent), 'the number in the tab');
+      equal(cards().length, Number(tab('integration').lastElementChild.textContent), 'the number beside the catalogue');
       equal($('tpl-search').value, 'router', 'the search');
     });
     await check('from a card to its details and back', async () => {
       press('Enter', $('tpl-search'));
-      ok(isOpen('tpl-back') && !isOpen('tpl-grid'), 'the details are not open');
+      ok(isOpen('tpl-back') && !showsCards(), 'the details are not open');
       await until(stage, 'the preview');
       press('Escape');
-      ok(isOpen('modal-templates') && isOpen('tpl-grid'), 'the library is not open again');
+      ok(isOpen('modal-templates') && showsCards(), 'the library is not open again');
       equal($('tpl-search').value, 'router', 'the search');
       press('Escape');
       equal(isOpen('modal-templates'), false, 'the window being open');
     });
+    await check('from one pattern to another that is like it, and back', async () => {
+      openPattern('ddd-repository');
+      equal([$('tpl-from').textContent, $('tpl-heading').textContent], ['Domain-Driven Design \u00b7 Tactical: inside a model', 'Repository (DDD)'], 'where it is');
+      for (const part of ['when', 'gains', 'costs']) ok($('tpl-' + part).textContent, `it does not say ${part}`);
+      const other = $('tpl-see-list').querySelector('[data-see="pattern/eaa-repository"]');
+      equal(other.querySelector('i').textContent, 'PoEAA', 'the catalogue of the other one');
+      other.click();
+      equal([$('tpl-from').textContent, $('tpl-heading').textContent], ['Enterprise application patterns \u00b7 Access to data', 'Repository (Fowler)'], 'where that leads');
+      $('tpl-see-list').querySelector('[data-see="pattern/data-mapper"]').click();
+      press('Escape');
+      equal($('tpl-heading').textContent, 'Repository (Fowler)', 'one step back');
+      $('tpl-back').click();
+      equal($('tpl-heading').textContent, 'Repository (DDD)', 'two steps back');
+      $('tpl-back').click();
+      equal([isOpen('tpl-back'), tab('domain').getAttribute('aria-checked')], [false, 'true'], 'the library, at its catalogue');
+      equal(document.activeElement.dataset.tpl, 'pattern/ddd-repository', 'the card that has the focus');
+      tab('integration').click();
+      $('tpl-close').click();
+    });
     await check('it opens where it was', () => {
       $('btn-templates').click();
-      equal(tab('integration').getAttribute('aria-checked'), 'true', 'the tab being chosen');
+      equal(tab('integration').getAttribute('aria-checked'), 'true', 'the catalogue being chosen');
       $('tpl-close').click();
     });
   });
@@ -399,7 +452,7 @@
   // Not with the theme and settings of the diagram: only with light and dark.
   const keepPreviews = async () => {
     const looks = {};
-    for (const id of ['templates', 'architecture', 'design', 'integration']) {
+    for (const { dataset: { tab: id } } of [...$('tpl-tabs').children]) {
       tab(id).click();
       await previewsDone();
       // Cynefin's wavy borders follow from the id of the drawing, and so do the names of gradients.
@@ -422,7 +475,7 @@
     $('btn-templates').click();
     await check('another theme, look, layout and kind of label', async () => {
       const now = await keepPreviews();
-      equal(Object.keys(now).length, 138, 'the number of previews');
+      equal(Object.keys(now).length, 187, 'the number of previews');
       equal(Object.keys(now).filter((id) => now[id] !== before[id]), [], 'the previews that changed');
     });
     $('tpl-close').click();
@@ -502,6 +555,7 @@
       ok(!shownParams().includes('idp') && !onStage('Identity provider'), 'the identity provider is still there');
       setParam('auth', true);
       $('tpl-back').click();
+      tab('enterprise').click();
       document.querySelector('[data-tpl="pattern/c4-views"]').click();
       equal(shownParams(), ['level', 'person', 'system', 'externals'], 'what is asked for the context');
       setParam('level', 'component');
@@ -552,11 +606,11 @@
       equal(await insert(), '', 'the refusal');
       expectLive();
       ok(source().startsWith(HOST), 'the text before it changed');
-      ok(/\n {4}subgraph EventBus \["Event Bus"\]\n/.test(source().replace('EventBus2', 'EventBus')), 'there is no group, or it is indented differently');
+      ok(/\n {4}subgraph EventDrivenArchitecture \["Event-Driven Architecture"\]\n/.test(source()), 'there is no group, or it is indented differently');
       ok(/\n {4}Ord -->\|"publishes"\| /.test(source()), 'Orders is not linked to');
       ok(!/"Orders"\]/.test(source()), 'there is a second Orders');
       equal(drawing().querySelectorAll('[data-ast="n:Ord"]').length, 1, 'the number of shapes for Orders');
-      ok(toasts().some((t) => /Inserted .Event Bus., linked to what was there/.test(t)), `the messages are ${toasts()}`);
+      ok(toasts().some((t) => /Inserted .Event-Driven Architecture., linked to what was there/.test(t)), `the messages are ${toasts()}`);
     });
     await check('one undo takes it back', async () => {
       await rendered(() => document.execCommand('undo'));
@@ -582,13 +636,21 @@
       expectLive();
       ok(source().startsWith(own) && source().includes('Subject <|-- Order') && source().split('class Order').length === 2, `the text is ${source()}`);
     });
+    await check('states, without a second beginning', async () => {
+      const own = 'stateDiagram-v2\n  [*] --> Idle\n  Idle --> Busy';
+      await type(own);
+      openPattern('circuit-breaker');
+      equal(await insert(), '', 'the refusal');
+      expectLive();
+      ok(source().startsWith(own) && source().split('[*]').length === 2 && drawn('Half open'), `the text is ${source()}`);
+    });
     await check('a pattern of another type', async () => {
       await type(HOST);
       openPattern('observer');
       ok(/^This is a class diagram, and yours is of another type/.test($('tpl-note').textContent), `it says ${$('tpl-note').textContent}`);
       equal([isOpen('tpl-insert'), isOpen('tpl-into')], [false, false], 'the button and its options being there');
       $('tpl-back').click();
-      tab('architecture').click();
+      tab('services').click();
       document.querySelector('[data-tpl="pattern/saga"]').click();
       equal(isOpen('tpl-insert'), true, 'the button for a flowchart');
       setParam('view', 'sequence');

@@ -1,11 +1,13 @@
 /* Copyright (C) 2026 Konstantinos Mavridis - SPDX-License-Identifier: AGPL-3.0-only
 
-   The pattern library: architecture patterns, the 23 design patterns of the "Gang of Four" (GoF),
-   and the Enterprise Integration Patterns (EIP). The gallery in MermaiDaC.js shows them.
+   The pattern library: catalogues of patterns, from the views of a whole company to the 23 design
+   patterns of the "Gang of Four". The gallery in MermaiDaC.js shows them.
 
    A pattern is not a text but a function that writes one, from parameters that the user can change:
 
      pattern(id, title, description, when to use it, [parameters], (v) => a diagram)
+
+   What it gains and costs, and what to compare it with, is in NOTES.
 
    A diagram is made of the pieces below: flow(...), classes(...), sequence(...) or c4(...). They name
    elements by their label, and the label decides the name in the text: "API gateway" becomes
@@ -106,6 +108,13 @@ const PatternLibrary = (() => {
   }
   const sequence = (...body) => ({ kind: 'sequence', body: body.flat(Infinity).filter(Boolean) });
 
+  /* ---------- State diagrams ---------- */
+  const st = (items) => listOf(items).map((item) => element(item, [`state ${quoted(labelOf(item))} as ${id(item)}`]));
+  const go = (from, target, label) => link([id(from), id(target)], `${id(from)} --> ${id(target)}${label ? ` : ${plain(label)}` : ''}`);
+  // Where it begins: not in a diagram that has a beginning already.
+  const start = (item) => ({ ...link([id(item)], `[*] --> ${id(item)}`), isOnlyAlone: true });
+  const states = (dir, ...body) => ({ kind: 'state', dir, body: body.flat(Infinity).filter(Boolean) });
+
   /* ---------- C4 ---------- */
   const c4el = (macro, items, ...texts) => listOf(items).map((item) =>
     element(item, [`${macro}(${[id(item), quoted(labelOf(item)), ...texts.map(quoted)].join(', ')})`]));
@@ -147,35 +156,208 @@ const PatternLibrary = (() => {
   const pattern = (id, title, desc, when, params, draw) => ({ id, title, desc, when, params, draw });
 
   /* ============================================================
-     ARCHITECTURE
+     ENTERPRISE VIEWS
      ============================================================ */
   const VIEW = choice('view', 'Show as', [['structure', 'Structure'], ['sequence', 'Sequence']]);
+  // A name for a method or a field.
+  const word = (text, or = 'step') => text.replace(/[^\p{L}\p{N}_]/gu, '') || or;
 
-  const ARCHITECTURE = [
-    { label: 'Enterprise integration', patterns: [
+  const ENTERPRISE = [
+    { label: 'Views', patterns: [
+      pattern('capability-map', 'Capability Map', 'What a business does, whatever its teams and systems are.',
+        'You discuss strategy or investments, and need a stable picture that doesn’t change with the organisation.',
+        [sets('areas', 'Areas and capabilities', 'Customers: Marketing, Sales, Service\nProducts: Design, Pricing, Quality\nSupply: Purchasing, Stock, Delivery\nSupport: Finance, People, IT')],
+        (v) => flow('LR', v.areas.map(([area, abilities]) => group(area, [el(abilities.map((a) => at(area, a)), 'round'), chain(abilities.map((a) => at(area, a)), '~~~')], 'LR')), v.areas.slice(2).map(([area, abilities], i) => to(at(v.areas[i][0], v.areas[i][1][v.areas[i][1].length - 1]), at(area, abilities[0]), '', '~~~')))),
+      pattern('application-landscape', 'Application Landscape', 'All applications by business area, and how they are connected.',
+        'You plan changes or look for overlaps, and need to see what there is.',
+        [sets('areas', 'Areas and applications', 'Sales: CRM, Web shop\nOperations: ERP, Warehouse system\nFinance: Accounting, Reporting'), flag('hub', 'Connect them through a platform'), name('platform', 'Platform', 'Integration platform')],
+        (v) => flow('LR', v.areas.slice(0, Math.ceil(v.areas.length / 2)).map(([area, apps]) => group(area, [el(apps)])), v.hub && el(v.platform, 'hex'), v.areas.slice(Math.ceil(v.areas.length / 2)).map(([area, apps]) => group(area, [el(apps)])),
+          v.areas.map(([, apps], i) => (v.hub ? (i < v.areas.length / 2 ? to(apps, v.platform, '', '<-->') : to(v.platform, apps, '', '<-->')) : (i ? to(v.areas[i - 1][1][0], apps[0]) : []))))),
+      pattern('c4-views', 'C4 Views', 'One system at three levels: in its surroundings, its containers, its components.',
+        'You explain a system to different readers, each at the level of detail they need.',
+        [choice('level', 'Level', [['context', '1. System context'], ['container', '2. Containers'], ['component', '3. Components']]), name('person', 'Person', 'Customer'), name('system', 'System', 'Web shop'), list('externals', 'Other systems', 'Payment provider, Mail service'), name('web', 'Web application', 'Web application'), name('api', 'API', 'Shop API'), name('db', 'Database', 'Database'), list('components', 'Components of the API', 'Orders, Catalogue')],
+        (v) => {
+          if (v.level === 'context') {
+            return c4('C4Context', c4el('Person', v.person, 'Uses the system'), c4el('System', v.system, 'What this is about'), c4el('System_Ext', v.externals), c4rel(v.person, v.system, 'Uses'), c4rel(v.system, v.externals, 'Calls'));
+          }
+          if (v.level === 'container') {
+            return c4('C4Container', c4el('Person', v.person, 'Uses the system'), boundary('System_Boundary', v.system, [c4el('Container', v.web, 'JavaScript', 'What people see'), c4el('Container', v.api, 'HTTP', 'What it can do'), c4el('ContainerDb', v.db, 'SQL', 'What it keeps')]), c4el('System_Ext', v.externals),
+              c4rel(v.person, v.web, 'Uses'), c4rel(v.web, v.api, 'Calls', 'JSON'), c4rel(v.api, v.db, 'Reads and writes'), c4rel(v.api, v.externals, 'Calls'));
+          }
+          return c4('C4Component', c4el('Container', v.web, 'JavaScript', 'What people see'), boundary('Container_Boundary', v.api, [c4el('Component', v.components, 'Module')]), c4el('ContainerDb', v.db, 'SQL', 'What it keeps'),
+            c4rel(v.web, v.components, 'Calls', 'JSON'), c4rel(v.components, v.db, 'Reads and writes'));
+        })
+    ] }
+  ];
+
+  /* ============================================================
+     ARCHITECTURE STYLES
+     ============================================================ */
+  const STYLES = [
+    { label: 'One deployable unit', patterns: [
+      pattern('layered', 'Layered Architecture', 'Horizontal layers, each of which only uses the one below.',
+        'A business application of moderate size is built by a team that wants a structure everyone knows.',
+        [sets('layers', 'Layers and what is in them', 'Presentation: Web pages, REST API\nBusiness: Orders, Customers\nPersistence: Order data access, Customer data access\nStorage: Database')],
+        (v) => flow('TB', v.layers.map(([layer, parts]) => group(layer, [el(parts)])),
+          v.layers.slice(1).map(([, below], i) => v.layers[i][1].map((part, n) => to(part, below[n % below.length]))))),
+      pattern('hexagonal', 'Hexagonal Architecture', 'The domain in the middle; everything else plugs in through ports.',
+        'The rules of the business should be testable by themselves, and outlive databases and frameworks. Also called ports and adapters.',
+        [name('domain', 'Domain', 'Order domain'), list('driving', 'Driving adapters', 'REST API, Message listener, Command line'), list('driven', 'Driven adapters', 'Order database, Payment provider, Mailer'), name('inbound', 'Inbound port', 'Inbound port'), name('outbound', 'Outbound port', 'Outbound port')],
+        (v) => flow('LR', el(v.driving), group('Application', [el(v.inbound, 'round'), el(v.domain, 'hex'), el(v.outbound, 'round'), chain([v.inbound, v.domain, v.outbound])]), el(v.driven), to(v.driving, v.inbound), to(v.outbound, v.driven, 'implemented by'))),
+      pattern('clean-architecture', 'Clean Architecture', 'Layers around the business rules; dependencies only point inwards.',
+        'An application should live long, and its frameworks, user interface and database should stay replaceable.',
+        [list('entities', 'Entities', 'Order, Customer'), list('cases', 'Use cases', 'Place order'), list('adapters', 'Interface adapters', 'Controller, Repository'), list('outside', 'Frameworks and drivers', 'Web framework, Database')],
+        (v) => flow('LR', group('Frameworks and drivers', [el(v.outside)]), group('Interface adapters', [el(v.adapters)]), group('Use cases', [el(v.cases, 'round')]), group('Entities', [el(v.entities, 'hex')]),
+          v.outside.map((o, i) => to(o, v.adapters[i % v.adapters.length])), v.adapters.slice(v.outside.length).map((a) => to(v.outside[0], a)), to(v.adapters, v.cases), to(v.cases, v.entities))),
+      pattern('modular-monolith', 'Modular Monolith', 'One application, cut into modules that could stand alone.',
+        'You want clear boundaries between teams or topics, without the cost of a distributed system.',
+        [name('app', 'Application', 'Shop application'), list('modules', 'Modules', 'Orders, Billing, Stock'), name('db', 'Database', 'One database')],
+        (v) => flow('TB', el('Client', 'pill'), group(v.app, [el(v.modules), v.modules.slice(1).map((m, i) => to(v.modules[i], m, 'public API'))]), group(v.db, [el(v.modules.map((m) => `${m} tables`), 'store')]),
+          to('Client', v.modules[0]), v.modules.map((m) => to(m, `${m} tables`)))),
+      pattern('microkernel', 'Microkernel', 'A small core, and plug-ins for everything that varies.',
+        'Customers or users need different features on the same product. Also called plug-in architecture.',
+        [name('core', 'Core', 'Core system'), name('registry', 'Registry', 'Plug-in registry'), list('plugins', 'Plug-ins', 'Invoice rules, Tax rules, Export, Reports')],
+        (v) => flow('LR', el(v.core, 'hex'), el(v.registry, 'store'), el(v.plugins, 'parts'), to(v.core, v.registry, 'finds'), to(v.registry, v.plugins, 'plug-in interface', '-.->'))),
+      pattern('pipeline', 'Pipeline Architecture', 'Data flows through a chain of steps, each with one task.',
+        'A system mostly transforms data, such as a compiler, an import or a build.',
+        [name('source', 'Source', 'Log files'), list('steps', 'Steps', 'Read, Check, Summarise'), name('sink', 'Result', 'Report')],
+        (v) => flow('LR', el(v.source, 'messages'), group('One process', [el(v.steps, 'hex'), chain(v.steps)]), el(v.sink, 'message'), to(v.source, v.steps[0]), to(v.steps[v.steps.length - 1], v.sink)))
+    ] },
+    { label: 'Distributed', patterns: [
+      pattern('esb', 'Service-Oriented Architecture', 'Applications share services through an enterprise service bus (ESB), which routes and translates.',
+        'Many applications with different protocols and formats have to work together, and the integration logic should be in one place.',
+        [name('bus', 'Bus', 'Enterprise service bus'), list('consumers', 'Service consumers', 'Web shop, Mobile app'), list('abilities', 'What the bus does', 'Routing, Transformation, Adapters'),
+          list('providers', 'Service providers', 'ERP, CRM, Billing')],
+        (v) => flow('LR', el(v.consumers, 'pill'), el(v.bus, 'queue'), group('What the bus does', [el(v.abilities, 'round')]), el(v.providers),
+          to(v.consumers, v.bus), to(v.bus, v.abilities, '', '-.-'), to(v.bus, v.providers))),
+      pattern('microservices', 'Microservices', 'Small services, each with its own data, deployed by itself.',
+        'Several teams work on one large product, and each has to release and scale without waiting for the others.',
+        [list('clients', 'Clients', 'Web app, Mobile app'), name('gateway', 'Entrance', 'API gateway'), list('services', 'Services', 'Orders, Payments, Shipping'), flag('events', 'Tell each other about events'), name('bus', 'Event bus', 'Event bus')],
+        (v) => flow('LR', el(v.clients, 'pill'), el(v.gateway, 'hex'), v.services.map((s) => group(`${s} service`, [el(s), el(`${s} data`, 'store'), to(s, `${s} data`)])), v.events && el(v.bus, 'queue'),
+          to(v.clients, v.gateway), to(v.gateway, v.services), v.events && to(v.services, v.bus, '', '<-.->'))),
+      pattern('event-bus', 'Event-Driven Architecture', 'Parts announce on an event bus what happened; whoever is interested reacts.',
+        'Parts of a system should react to each other without knowing each other.',
+        [name('bus', 'Event bus', 'Event bus'), list('publishers', 'Publishers', 'Orders, Payments'), list('subscribers', 'Subscribers', 'Shipping, Notifications, Analytics')],
+        (v) => flow('LR', el(v.publishers), el(v.bus, 'queue'), el(v.subscribers), to(v.publishers, v.bus, 'publishes'), to(v.bus, v.subscribers, '', '-.->'))),
+      pattern('serverless', 'Serverless', 'Functions that run when something happens, on managed services.',
+        'Load comes and goes, and you don’t want to run servers for it.',
+        [list('triggers', 'What sets them off', 'HTTP request, File upload, Schedule'), list('functions', 'Functions', 'Create order, Resize image, Send report'), list('services', 'Managed services', 'Database, File store, Mail service')],
+        (v) => flow('LR', el(v.triggers, 'pill'), group('Functions', [el(v.functions, 'round')]), el(v.services, 'store'),
+          v.functions.map((f, i) => [to(v.triggers[i % v.triggers.length], f), to(f, v.services[i % v.services.length])])))
+    ] }
+  ];
+
+  /* ============================================================
+     DOMAIN-DRIVEN DESIGN
+     ============================================================ */
+  const UP = name('up', 'Upstream context', 'Catalogue');
+  const DOWN = name('down', 'Downstream context', 'Ordering');
+
+  const DOMAIN = [
+    { label: 'Strategic: between models', patterns: [
+      pattern('subdomains', 'Subdomains', 'Sorts a business into what sets it apart, what supports that, and what anyone could supply.',
+        'You decide where your best people should work, and what to buy instead.',
+        [list('core', 'Core: sets you apart', 'Pricing, Recommendations'), list('supporting', 'Supporting: needed, but not special', 'Catalogue, Stock'), list('generic', 'Generic: buy it', 'Accounting, Identity')],
+        (v) => flow('LR', group('Core: build with care', [el(v.core, 'hex')]), group('Supporting: keep it simple', [el(v.supporting)]), group('Generic: buy or reuse', [el(v.generic, 'round')]), to(v.core[0], v.supporting[0], 'relies on'), to(v.supporting[0], v.generic[0], 'relies on'))),
+      pattern('bounded-context', 'Bounded Context', 'A boundary within which each word has one meaning.',
+        'Teams use the same word for different things, and one model for all of them gets in everyone’s way.',
+        [name('term', 'The word', 'Customer'), sets('contexts', 'Contexts, and what the word means there', 'Sales: Discount, Contact person\nSupport: Open tickets, Service level\nBilling: Tax number, Payment terms')],
+        (v) => flow('LR', v.contexts.map(([context, meanings]) => group(`${context} context`, [el(at(context, v.term), 'hex'), el(meanings.map((m) => at(context, m)), 'round'), to(at(context, v.term), meanings.map((m) => at(context, m)), '', '---')])))),
+      pattern('context-map', 'Context Map', 'Shows all bounded contexts, and who depends on whom.',
+        'You plan work across teams, and need to see where a change in one model reaches others.',
+        [name('core', 'Core context', 'Ordering'), list('supporting', 'Supporting contexts', 'Inventory, Billing'), list('generic', 'Generic contexts', 'Identity'), name('legacy', 'Legacy system', 'Legacy ERP')],
+        (v) => flow('LR', group('Generic', [el(v.generic, 'round')]), group('Core domain', [el(v.core, 'hex')]), group('Supporting', [el(v.supporting)]), el(v.legacy, 'parts'),
+          to(v.generic, v.core, 'open host service'), to(v.core, v.supporting, 'customer / supplier'), to(v.legacy, v.core, 'anticorruption layer', '-.->'))),
+      pattern('partnership', 'Partnership', 'Two contexts that succeed or fail together, and plan together.',
+        'Neither team can deliver without the other, and both can agree on every change.',
+        [name('one', 'One context', 'Ordering'), name('two', 'The other context', 'Payments')],
+        (v) => flow('LR', el(v.one, 'hex'), el('Shared plan and releases', 'message'), el(v.two, 'hex'), to(v.one, v.two, 'partnership', '<-->'), to([v.one, v.two], 'Shared plan and releases', '', '-.-'))),
+      pattern('shared-kernel', 'Shared Kernel', 'A small part of the model that two contexts own together.',
+        'Two teams work closely, and keeping a small common part in step costs less than translating it.',
+        [name('one', 'One context', 'Sales'), name('two', 'The other context', 'Marketing'), list('shared', 'What they share', 'Customer ID, Money')],
+        (v) => flow('LR', el(v.one, 'hex'), group('Shared kernel', [el(v.shared, 'round')]), el(v.two, 'hex'), to(v.one, v.shared, '', '---'), to(v.shared, v.two, '', '---'))),
+      pattern('customer-supplier', 'Customer / Supplier', 'The upstream team plans for what the downstream team needs.',
+        'One context depends on another, and both teams answer to the same goals.',
+        [UP, DOWN],
+        (v) => flow('LR', el(v.up, 'hex'), el(v.down, 'hex'), el('Agreed needs and tests', 'message'), to(v.up, v.down, 'supplies'), to(v.down, 'Agreed needs and tests', 'asks for', '-.->'), to('Agreed needs and tests', v.up, 'goes into its plan', '-.->'))),
+      pattern('conformist', 'Conformist', 'The downstream team takes the upstream model as it is.',
+        'The upstream team has no reason to listen to you, and its model is good enough.',
+        [name('up', 'Upstream context', 'Payment provider'), name('down', 'Downstream context', 'Checkout')],
+        (v) => flow('LR', el(v.up, 'parts'), el(`Model of ${v.up}`, 'message'), el(v.down, 'hex'), to(v.up, `Model of ${v.up}`, 'sets'), to(v.down, `Model of ${v.up}`, 'uses as it is', '-.->'))),
+      pattern('anticorruption-layer', 'Anticorruption Layer', 'A layer that translates another model, so that it doesn’t leak into yours.',
+        'You depend on a legacy or foreign system whose model would spoil your own.',
+        [name('down', 'Your context', 'Ordering'), list('parts', 'What the layer is made of', 'Facade, Translator, Adapter'), name('legacy', 'The other system', 'Legacy ERP')],
+        (v) => flow('LR', el(v.down, 'hex'), group('Anticorruption layer', [el(v.parts, 'round'), chain(v.parts)]), el(v.legacy, 'parts'), to(v.down, v.parts[0], 'in your terms'), to(v.parts[v.parts.length - 1], v.legacy, 'in its terms'))),
+      pattern('open-host-service', 'Open Host Service', 'One well-described interface for everyone who needs your context.',
+        'Many others depend on you, and a special solution for each would be too much. Its format is the published language.',
+        [name('host', 'Your context', 'Catalogue'), name('language', 'Published language', 'Product schema'), list('users', 'Who uses it', 'Ordering, Search, Partner shop')],
+        (v) => flow('LR', el(v.host, 'hex'), el('Open host service', 'round'), el(v.language, 'message'), el(v.users), to(v.host, 'Open host service'), to('Open host service', v.users), to('Open host service', v.language, 'speaks', '-.->'))),
+      pattern('separate-ways', 'Separate Ways', 'No integration at all: each context solves it for itself.',
+        'Connecting two contexts would cost more than it brings.',
+        [name('one', 'One context', 'Canteen menu'), name('two', 'The other context', 'Payroll'), name('need', 'What both need', 'Employee list')],
+        (v) => flow('LR', group(v.one, [el(at(v.one, v.need), 'store')]), group(v.two, [el(at(v.two, v.need), 'store')]), to(at(v.one, v.need), at(v.two, v.need), 'on purpose not connected', '-.-x')))
+    ] },
+    { label: 'Tactical: inside a model', patterns: [
+      pattern('entity', 'Entity', 'An object that stays the same one while its data changes.',
+        'It matters which one it is, not only what it looks like, as with a customer or an order.',
+        [name('entity', 'Entity', 'Customer'), name('identity', 'Its identity', 'CustomerId'), list('values', 'What can change', 'name, address')],
+        (v) => classes(cls(v.entity, [`+id ${id(v.identity)}`, ...v.values.map((x) => `-${word(x, 'value')}`), '+equals(other) same id?'], 'entity'), cls(v.identity, ['+value'], 'value object'), rel(v.entity, '*--', v.identity, 'identified by'))),
+      pattern('value-object', 'Value Object', 'An object that is only its values, and never changes.',
+        'Something describes or measures, such as money, a date range or an address.',
+        [name('owner', 'Who uses it', 'Product'), name('value', 'Value object', 'Money'), list('fields', 'Its values', 'amount, currency')],
+        (v) => classes(cls(v.owner, [`-price ${id(v.value)}`], 'entity'), cls(v.value, [...v.fields.map((f) => `+${word(f, 'value')}`), `+add(${id(v.value)}) ${id(v.value)}`, '+equals(other) same values?'], 'value object'), rel(v.owner, '*--', v.value))),
+      pattern('aggregate', 'Aggregate', 'Objects that change together, with one of them in charge.',
+        'Rules hold for a group of objects, and must never be broken from outside.',
+        [name('root', 'Aggregate root', 'Order'), list('parts', 'Entities in it', 'OrderLine'), list('values', 'Value objects', 'Money, Address'), name('other', 'Another aggregate', 'Customer')],
+        (v) => classes(cls(v.root, ['+id', '+status', '+addPart()', '+confirm()'], 'aggregate root'), cls(v.parts, ['+id'], 'entity'), cls(v.values, [], 'value object'), cls(v.other, ['+id'], 'aggregate root'),
+          rel(v.root, '*--', v.parts), rel(v.root, '*--', v.values), rel(v.root, '..>', v.other, 'only by ID'))),
+      pattern('domain-event', 'Domain Event', 'Something that happened, and that experts care about.',
+        'Other parts have to react to a change, or you need to know later what happened.',
+        [name('source', 'Who raises it', 'Order'), name('event', 'Event', 'OrderPlaced'), list('handlers', 'Who reacts', 'ReserveStock, SendConfirmation')],
+        (v) => classes(cls(v.source, ['+place()'], 'aggregate root'), cls(v.event, ['+orderId', '+occurredAt'], 'domain event'), cls(v.handlers, [`+handle(${id(v.event)})`], 'handler'), rel(v.source, '..>', v.event, 'raises'), rel(v.handlers, '..>', v.event, 'reacts to'))),
+      pattern('domain-service', 'Domain Service', 'Business logic that belongs to no single object.',
+        'A rule involves several aggregates, and would look out of place in any of them.',
+        [name('service', 'Domain service', 'TransferService'), name('operation', 'What it does', 'transfer'), list('objects', 'What it works on', 'Account, Money')],
+        (v) => classes(cls(v.service, [`+${word(v.operation)}(${v.objects.map((o) => id(o)).join(', ')})`], 'domain service'), cls(v.objects), rel(v.service, '..>', v.objects, 'uses'))),
+      pattern('ddd-repository', 'Repository (DDD)', 'Gives the illusion that all aggregates of a kind are in memory.',
+        'The model should find and keep aggregates without knowing about databases. There is one for each aggregate.',
+        [name('root', 'Aggregate', 'Order'), name('repository', 'Repository', 'OrderRepository'), name('impl', 'Implementation', 'SqlOrderRepository')],
+        (v) => classes(cls(v.root, ['+id'], 'aggregate root'), cls(v.repository, [`+get(id) ${id(v.root)}`, `+add(${id(v.root)})`, `+remove(${id(v.root)})`], 'interface'), cls(v.impl, [], 'infrastructure'), rel(v.repository, '..>', v.root, 'whole aggregates'), rel(v.repository, '<|..', v.impl))),
+      pattern('ddd-factory', 'Factory (DDD)', 'Creates a complete and valid aggregate in one step.',
+        'Creating an aggregate has rules of its own, or needs other objects.',
+        [name('factory', 'Factory', 'OrderFactory'), name('root', 'Aggregate', 'Order'), name('from', 'What it starts from', 'Basket')],
+        (v) => classes(cls(v.factory, [`+createFrom(${id(v.from)}) ${id(v.root)}`], 'factory'), cls(v.root, ['+id', '+lines'], 'aggregate root'), cls(v.from), rel(v.factory, '..>', v.from, 'reads'), rel(v.factory, '..>', v.root, 'creates, always valid')))
+    ] }
+  ];
+
+  /* ============================================================
+     MICROSERVICES
+     ============================================================ */
+  const SERVICES = [
+    { label: 'Access', patterns: [
       pattern('api-gateway', 'API Gateway', 'One entrance for all clients, in front of many services.',
         'Clients shouldn’t have to know each service, and sign-in, rate limits and logging belong in one place.',
         [name('gateway', 'Gateway', 'API gateway'), list('clients', 'Clients', 'Web app, Mobile app, Partner'), list('services', 'Services', 'Accounts, Orders, Catalogue'),
           flag('auth', 'Check tokens with an identity provider'), name('idp', 'Identity provider', 'Identity provider')],
         (v) => flow('LR', el(v.clients, 'pill'), el(v.gateway, 'hex'), v.auth && el(v.idp, 'round'), group('Services', [el(v.services)]),
           to(v.clients, v.gateway), to(v.gateway, v.services), v.auth && to(v.gateway, v.idp, 'checks token', '-.->'))),
-      pattern('esb', 'Enterprise Service Bus', 'Applications talk through a bus that routes and translates.',
-        'Many applications with different protocols and formats have to work together, and the integration logic should be in one place.',
-        [name('bus', 'Bus', 'Enterprise service bus'), list('consumers', 'Service consumers', 'Web shop, Mobile app'), list('abilities', 'What the bus does', 'Routing, Transformation, Adapters'),
-          list('providers', 'Service providers', 'ERP, CRM, Billing')],
-        (v) => flow('LR', el(v.consumers, 'pill'), el(v.bus, 'queue'), group('What the bus does', [el(v.abilities, 'round')]), el(v.providers),
-          to(v.consumers, v.bus), to(v.bus, v.abilities, '', '-.-'), to(v.bus, v.providers))),
-      pattern('event-bus', 'Event Bus', 'Publishers announce what happened; whoever is interested listens.',
-        'Parts of a system should react to each other without knowing each other.',
-        [name('bus', 'Event bus', 'Event bus'), list('publishers', 'Publishers', 'Orders, Payments'), list('subscribers', 'Subscribers', 'Shipping, Notifications, Analytics')],
-        (v) => flow('LR', el(v.publishers), el(v.bus, 'queue'), el(v.subscribers), to(v.publishers, v.bus, 'publishes'), to(v.bus, v.subscribers, '', '-.->'))),
-      pattern('message-broker', 'Message Broker', 'Takes messages in, routes them, and keeps them until they are fetched.',
-        'Senders and receivers work at a different pace, or aren’t always online at the same time.',
-        [name('broker', 'Broker', 'Message broker'), list('producers', 'Producers', 'Web shop, Back office'), name('exchange', 'Router', 'Exchange'), list('consumers', 'Consumers', 'Billing, Warehouse, Mailer')],
-        (v) => flow('LR', el(v.producers), group(v.broker, [el(v.exchange, 'hex'), el(v.consumers.map((c) => `${c} queue`), 'queue'), to(v.exchange, v.consumers.map((c) => `${c} queue`))]), el(v.consumers),
-          to(v.producers, v.exchange, 'sends'), v.consumers.map((c) => to(`${c} queue`, c))))
+      pattern('bff', 'Backend for Frontend', 'A gateway of its own for each kind of client.',
+        'Web, mobile and partners need different data in different shapes, and one gateway for all has become a bottleneck.',
+        [list('clients', 'Clients', 'Web app, Mobile app, Partner'), list('services', 'Services', 'Accounts, Orders, Catalogue')],
+        (v) => flow('LR', el(v.clients, 'pill'), el(v.clients.map((c) => `${c} backend`), 'hex'), group('Services', [el(v.services)]), v.clients.map((c) => [to(c, `${c} backend`), to(`${c} backend`, v.services)]))),
+      pattern('service-discovery', 'Service Discovery', 'Services find each other through a registry.',
+        'Instances come and go, so their addresses can’t be in a configuration.',
+        [name('client', 'Caller', 'Orders'), name('registry', 'Registry', 'Service registry'), name('service', 'Service', 'Payments'), name('count', 'Number of instances', '3')],
+        (v) => {
+          const all = Array.from({ length: Math.min(6, Math.max(1, parseInt(v.count, 10) || 3)) }, (_, i) => `${v.service} ${i + 1}`);
+          return flow('LR', el(v.client), el(v.registry, 'store'), group(v.service, [el(all)]), to(v.client, v.registry, '1. where is it?'), to(v.client, all[0], '2. calls'), to(all, v.registry, 'registers', '-.->'));
+        })
     ] },
-    { label: 'Distributed systems', patterns: [
+    { label: 'Data', patterns: [
+      pattern('database-per-service', 'Database per Service', 'Only the service itself touches its data.',
+        'Services should change and scale by themselves, and a shared database ties them together.',
+        [name('others', 'Who needs the data', 'Other services'), list('services', 'Services', 'Orders, Customers, Stock')],
+        (v) => flow('TB', el(v.others, 'pill'), v.services.map((s) => group(`${s} service`, [el(s), el(`${s} database`, 'store'), to(s, `${s} database`)])), to(v.others, v.services, 'only by its API'))),
       pattern('saga', 'Saga', 'A transaction across services, as steps that can each be undone.',
         'Several services have to succeed together or not at all, and can’t share a database transaction.',
         [choice('style', 'Coordination', [['orchestration', 'Orchestration'], ['choreography', 'Choreography']]), VIEW,
@@ -198,6 +380,10 @@ const PatternLibrary = (() => {
           }
           return flow('LR', el(v.steps), v.steps.slice(1).map((s, i) => [to(v.steps[i], s, 'done'), to(s, v.steps[i], 'failed: undo', '-.->')]));
         }),
+      pattern('api-composition', 'API Composition', 'Asks several services, and puts their answers together.',
+        'A page needs data that belongs to several services, and the amounts are small.',
+        [name('client', 'Client', 'Client'), name('composer', 'Composer', 'Order page composer'), list('services', 'Services', 'Orders, Customers, Shipping')],
+        (v) => flow('LR', el(v.client, 'pill'), el(v.composer, 'hex'), el(v.services), to(v.client, v.composer, 'one request'), to(v.composer, v.services, 'asks', '<-->'))),
       pattern('cqrs', 'CQRS', 'Separate models for changing data and for reading it.',
         'Reads and writes differ a lot in number, shape or rules, and each should scale by itself.',
         [name('client', 'Client', 'Client'), name('commands', 'Command side', 'Order commands'), name('queries', 'Query side', 'Order queries'), name('write', 'Write store', 'Write model'), name('read', 'Read store', 'Read model'),
@@ -216,7 +402,129 @@ const PatternLibrary = (() => {
         (v) => flow('LR', el(v.service), group('One transaction', [el([v.table, v.outbox], 'store')]), el(v.relay, 'round'), el(v.broker, 'queue'), el(v.consumers),
           to(v.service, [v.table, v.outbox]), to(v.relay, v.outbox, 'reads', '-.->'), to(v.relay, v.broker, 'publishes'), to(v.broker, v.consumers)))
     ] },
-    { label: 'Cloud architecture', patterns: [
+    { label: 'Reliability', patterns: [
+      pattern('circuit-breaker', 'Circuit Breaker', 'Stops calling a service that keeps failing, and tries again later.',
+        'A slow or broken service would take its callers down with it.',
+        [choice('view', 'Show as', [['states', 'States'], ['structure', 'Structure']]), name('caller', 'Caller', 'Orders'), name('service', 'Service', 'Payments'), name('fallback', 'Instead of the service', 'Pay later'), name('failures', 'Failures that open it', '5'), name('pause', 'Pause', '30 s')],
+        (v) => (v.view === 'structure'
+          ? flow('LR', el(v.caller), el('Circuit breaker', 'choice'), el(v.service), el(v.fallback, 'round'), to(v.caller, 'Circuit breaker'), to('Circuit breaker', v.service, 'closed'), to('Circuit breaker', v.fallback, 'open', '-.->'))
+          : states('LR', st(['Closed', 'Open', 'Half open']), start('Closed'), go('Closed', 'Open', `${v.failures} failures in a row`), go('Open', 'Half open', `after ${v.pause}`), go('Half open', 'Closed', 'a trial call works'), go('Half open', 'Open', 'it fails')))),
+      pattern('bulkhead', 'Bulkhead', 'Separate resources, so that one failure can’t use them all up.',
+        'One slow dependency would otherwise occupy every thread or connection.',
+        [name('caller', 'Caller', 'Orders'), list('services', 'What it depends on', 'Payments, Stock, Recommendations'), name('size', 'Connections for each', '10')],
+        (v) => flow('LR', el(v.caller), group('Separate pools', [el(v.services.map((s) => `${v.size} for ${s}`), 'parts')]), el(v.services), v.services.map((s) => [to(v.caller, `${v.size} for ${s}`), to(`${v.size} for ${s}`, s)]))),
+      pattern('retry', 'Retry with Backoff', 'Tries again after a pause that grows each time.',
+        'Failures are short, as with a lost connection, and the call can safely be repeated.',
+        [name('caller', 'Caller', 'Orders'), name('service', 'Service', 'Payments'), name('tries', 'Number of tries', '3')],
+        (v) => {
+          const n = Math.min(5, Math.max(2, parseInt(v.tries, 10) || 3));
+          return sequence(who([v.caller, v.service]), Array.from({ length: n - 1 }, (_, i) => [say(v.caller, v.service, i ? `Try ${i + 1}, same request ID` : 'Request, with an ID'), say(v.service, v.caller, 'No answer, or an error', '--x'), note(v.caller, `Waits ${2 ** i} s and a random bit`)]),
+            say(v.caller, v.service, `Try ${n}, same request ID`), reply(v.service, v.caller, 'Answer'));
+        })
+    ] },
+    { label: 'Operation', patterns: [
+      pattern('sidecar', 'Sidecar', 'A helper beside each instance that takes over common tasks.',
+        'Logging, certificates or configuration should work alike for services in different languages.',
+        [list('services', 'Services', 'Orders, Payments'), list('tasks', 'What the sidecar does', 'Encryption, Metrics')],
+        (v) => flow('LR', v.services.map((s) => group(`${s} instance`, [el(s), el(`${s} sidecar`, 'hex'), to(s, `${s} sidecar`, 'local', '<-->')])), el(v.tasks, 'round'), v.services.map((s) => to(`${s} sidecar`, v.tasks, '', '-.->')))),
+      pattern('service-mesh', 'Service Mesh', 'Proxies beside all services carry their traffic, steered from one place.',
+        'Many services need encryption, retries and traffic rules, and not each in its own code.',
+        [list('services', 'Services', 'Orders, Payments, Stock'), name('control', 'Control plane', 'Control plane')],
+        (v) => flow('TB', el(v.control, 'hex'), v.services.map((s) => group(`${s} instance`, [el(`${s} proxy`, 'round'), el(s), to(`${s} proxy`, s, '', '<-->')])), to(v.control, v.services.map((s) => `${s} proxy`), 'rules', '-.->'), el('Encrypted traffic', 'queue'), to(v.services.map((s) => `${s} proxy`), 'Encrypted traffic', '', '<-->'))),
+      pattern('strangler-fig', 'Strangler Fig', 'Replaces an old system bit by bit, behind a facade.',
+        'A legacy system is too large to replace at once, and has to keep running meanwhile.',
+        [name('client', 'Clients', 'Clients'), name('facade', 'Facade', 'Routing facade'), name('legacy', 'Old system', 'Legacy monolith'), list('services', 'What is new already', 'Catalogue, Orders')],
+        (v) => flow('LR', el(v.client, 'pill'), el(v.facade, 'hex'), group('New', [el(v.services)]), el(v.legacy, 'parts'), to(v.client, v.facade), to(v.facade, v.services, 'moved already'), to(v.facade, v.legacy, 'everything else', '-.->')))
+    ] }
+  ];
+
+  /* ============================================================
+     PATTERNS OF ENTERPRISE APPLICATION ARCHITECTURE
+     ============================================================ */
+  const APPLICATION = [
+    { label: 'Business logic', patterns: [
+      pattern('transaction-script', 'Transaction Script', 'One procedure for each thing the user can do.',
+        'The logic is simple, and it should stay easy to follow from top to bottom.',
+        [name('script', 'Scripts', 'OrderScripts'), list('actions', 'Actions', 'placeOrder, cancelOrder, refundOrder'), name('data', 'Data access', 'OrderData')],
+        (v) => classes(cls(v.script, v.actions.map((a) => `+${word(a)}()`)), cls(v.data, ['+find(id)', '+save(row)']), rel(v.script, '-->', v.data, 'reads and writes'))),
+      pattern('domain-model', 'Domain Model', 'Objects of the business, with both data and behaviour.',
+        'The rules are complicated, change often, and depend on each other.',
+        [name('root', 'Main object', 'Order'), name('part', 'Part of it', 'OrderLine'), name('other', 'What it refers to', 'Product')],
+        (v) => classes(cls(v.root, ['+total()', '+confirm()']), cls(v.part, ['+quantity', '+price()']), cls(v.other, ['+priceFor(quantity)']), rel(v.root, '*--', v.part), rel(v.part, '-->', v.other))),
+      pattern('service-layer', 'Service Layer', 'The operations of an application, in one place for all its users.',
+        'A web page, an API and a nightly job should do the same thing in the same way.',
+        [list('users', 'Who uses it', 'Web pages, REST API, Batch job'), name('layer', 'Service layer', 'Order application service'), name('model', 'Business logic', 'Domain model'), name('data', 'Data access', 'Data source layer')],
+        (v) => flow('LR', el(v.users, 'pill'), el(v.layer, 'hex'), el(v.model), el(v.data), to(v.users, v.layer), to(v.layer, v.model, 'delegates'), to(v.layer, v.data, 'transactions')))
+    ] },
+    { label: 'Access to data', patterns: [
+      pattern('table-data-gateway', 'Table Data Gateway', 'One object for all rows of a table.',
+        'You want all SQL for a table in one place, and work with plain records.',
+        [name('client', 'Client', 'Client'), name('gateway', 'Gateway', 'PersonGateway')],
+        (v) => classes(cls(v.client), cls(v.gateway, ['+find(id) RecordSet', '+findByName(name) RecordSet', '+insert(name)', '+update(id, name)', '+delete(id)']), rel(v.client, '-->', v.gateway))),
+      pattern('row-data-gateway', 'Row Data Gateway', 'One object for each row, with nothing but access to it.',
+        'Each record should be an object, but without any business logic.',
+        [name('finder', 'Finder', 'PersonFinder'), name('row', 'Row', 'PersonRow')],
+        (v) => classes(cls(v.finder, [`+find(id) ${id(v.row)}`, `+findByName(name) ${id(v.row)}`]), cls(v.row, ['+name', '+insert()', '+update()', '+delete()']), rel(v.finder, '..>', v.row, 'creates'))),
+      pattern('active-record', 'Active Record', 'An object that is a row, and also knows how to save itself and what it can do.',
+        'Objects match tables one to one, and the logic is not too complicated.',
+        [name('record', 'Record', 'Person'), list('logic', 'Its logic', 'fullName, isAdult'), name('table', 'Table', 'PersonTable')],
+        (v) => classes(cls(v.record, ['+name', '+birthday', ...v.logic.map((l) => `+${word(l)}()`), '+save()', '+delete()', `+find(id) ${id(v.record)}$`]), cls(v.table, ['name', 'birthday'], 'table'), rel(v.record, '..>', v.table, 'one row'))),
+      pattern('data-mapper', 'Data Mapper', 'Moves data between objects and tables that don’t know each other.',
+        'The domain model should be free of the database, and the two differ in shape.',
+        [name('object', 'Object', 'Person'), name('mapper', 'Mapper', 'PersonMapper'), name('table', 'Table', 'PersonTable')],
+        (v) => classes(cls(v.object, ['+name', '+isAdult()']), cls(v.mapper, [`+find(id) ${id(v.object)}`, `+insert(${id(v.object)})`, `+update(${id(v.object)})`]), cls(v.table, [], 'table'), rel(v.mapper, '..>', v.object, 'fills'), rel(v.mapper, '..>', v.table, 'reads and writes'))),
+      pattern('eaa-repository', 'Repository (Fowler)', 'A collection of objects that you can query, in front of the data mapping.',
+        'Queries are needed in many places, and shouldn’t be written in each.',
+        [name('client', 'Client', 'Client'), name('repository', 'Repository', 'PersonRepository'), name('criteria', 'Criteria', 'Criteria'), name('mapper', 'Mapper', 'PersonMapper')],
+        (v) => classes(cls(v.client), cls(v.repository, [`+matching(${id(v.criteria)}) List`, '+add(object)', '+remove(object)']), cls(v.criteria, ['+equal(field, value)']), cls(v.mapper), rel(v.client, '-->', v.repository), rel(v.client, '..>', v.criteria, 'builds'), rel(v.repository, '-->', v.mapper)))
+    ] },
+    { label: 'Objects and the database', patterns: [
+      pattern('unit-of-work', 'Unit of Work', 'Remembers what has changed, and writes it all at once.',
+        'A business action changes several objects, and they have to be saved together.',
+        [name('unit', 'Unit of work', 'UnitOfWork'), name('client', 'Client', 'Client'), name('mapper', 'Mapper', 'DataMapper')],
+        (v) => classes(cls(v.client), cls(v.unit, ['+registerNew(object)', '+registerDirty(object)', '+registerDeleted(object)', '+commit()', '+rollback()']), cls(v.mapper, ['+insert()', '+update()', '+delete()']), rel(v.client, '-->', v.unit), rel(v.unit, '-->', v.mapper, 'on commit'))),
+      pattern('identity-map', 'Identity Map', 'Makes sure that each record is loaded only once.',
+        'The same record could be in memory twice, with different changes in each copy.',
+        [name('finder', 'Finder', 'Finder'), name('map', 'Identity map', 'Identity map'), name('db', 'Database', 'Database')],
+        (v) => sequence(who([v.finder, v.map, v.db]), say(v.finder, v.map, 'Get person 1'), block('alt', 'Loaded before', [reply(v.map, v.finder, 'The same object')], 'Not yet', [reply(v.map, v.finder, 'Nothing'), say(v.finder, v.db, 'Load person 1'), reply(v.db, v.finder, 'Row'), say(v.finder, v.map, 'Keep it')]))),
+      pattern('lazy-load', 'Lazy Load', 'Loads related data only when somebody asks for it.',
+        'An object refers to much more data than is needed most of the time.',
+        [name('client', 'Client', 'Client'), name('object', 'Object', 'Customer'), name('db', 'Database', 'Database')],
+        (v) => sequence(who([v.client, v.object, v.db]), say(v.client, v.object, 'Get orders'), block('opt', 'Not loaded yet', [say(v.object, v.db, 'Load orders'), reply(v.db, v.object, 'Orders')]), reply(v.object, v.client, 'Orders')))
+    ] },
+    { label: 'User interface & distribution', patterns: [
+      pattern('mvc', 'Model View Controller', 'Separates data, its display, and the reaction to the user.',
+        'The same data is shown in several ways, and the user interface changes more often than the logic.',
+        [name('model', 'Model', 'Model'), name('view', 'View', 'View'), name('controller', 'Controller', 'Controller'), name('user', 'User', 'User')],
+        (v) => flow('LR', el(v.user, 'pill'), el(v.controller, 'hex'), el(v.model, 'store'), el(v.view), to(v.user, v.controller, 'acts'), to(v.controller, v.model, 'changes'), to(v.controller, v.view, 'chooses'), to(v.view, v.model, 'reads', '-.->'))),
+      pattern('front-controller', 'Front Controller', 'One entrance handles all requests of a website.',
+        'Sign-in, languages or logging have to work alike for every page.',
+        [name('handler', 'Handler', 'Front controller'), list('commands', 'Commands', 'Show order, List orders, Sign in'), list('common', 'Done for each request', 'Authentication, Logging')],
+        (v) => flow('LR', el('Browser', 'pill'), el(v.common, 'round'), el(v.handler, 'hex'), el(v.commands), chain(['Browser', ...v.common, v.handler]), to(v.handler, v.commands, 'picks one'))),
+      pattern('remote-facade', 'Remote Facade', 'Few large calls over the network, in front of many small ones.',
+        'Objects with many small methods have to be used from another computer.',
+        [name('client', 'Client', 'Client'), name('facade', 'Remote facade', 'AddressFacade'), list('objects', 'Fine-grained objects', 'Address, Person')],
+        (v) => classes(cls(v.client), cls(v.facade, ['+getAddressData(id) AddressData', '+setAddressData(id, AddressData)']), cls(v.objects, ['+getName()', '+setName(name)']), rel(v.client, '..>', v.facade, 'one call over the network'), rel(v.facade, '-->', v.objects, 'many local calls'))),
+      pattern('dto', 'Data Transfer Object', 'Carries all data for a call in one object without logic.',
+        'Every call over a network is slow, so each one should bring all that is needed.',
+        [name('dto', 'Data transfer object', 'AlbumData'), name('assembler', 'Assembler', 'AlbumAssembler'), list('sources', 'Where the data is from', 'Album, Artist, Track')],
+        (v) => classes(cls(v.assembler, [`+write(${id(v.sources[0])}) ${id(v.dto)}`]), cls(v.dto, ['+title', '+artist', '+toJson()'], 'DTO'), cls(v.sources), rel(v.assembler, '..>', v.dto, 'creates'), rel(v.assembler, '-->', v.sources, 'reads'))),
+      pattern('optimistic-lock', 'Optimistic Offline Lock', 'Notices at saving that somebody else was faster.',
+        'People rarely change the same record at the same time, and doing it again is bearable.',
+        [name('one', 'One user', 'Ann'), name('two', 'Another user', 'Ben'), name('db', 'Database', 'Database')],
+        (v) => sequence(who([v.one, v.two], 'actor'), who(v.db), reply(v.db, v.one, 'Record, version 1'), reply(v.db, v.two, 'Record, version 1'), say(v.one, v.db, 'Save, if still version 1'), reply(v.db, v.one, 'Saved as version 2'), say(v.two, v.db, 'Save, if still version 1'), say(v.db, v.two, 'Refused: it is version 2 now', '--x'))),
+      pattern('pessimistic-lock', 'Pessimistic Offline Lock', 'Only one person at a time may work on a record.',
+        'Conflicts are likely, or losing work is not acceptable.',
+        [name('one', 'One user', 'Ann'), name('two', 'Another user', 'Ben'), name('locks', 'Lock manager', 'Lock manager')],
+        (v) => sequence(who([v.one, v.two], 'actor'), who(v.locks), say(v.one, v.locks, 'Lock record 7'), reply(v.locks, v.one, 'Locked for you'), say(v.two, v.locks, 'Lock record 7'), say(v.locks, v.two, 'Refused: in use', '--x'), say(v.one, v.locks, 'Saved: release it'), say(v.two, v.locks, 'Lock record 7'), reply(v.locks, v.two, 'Locked for you')))
+    ] }
+  ];
+
+  /* ============================================================
+     CLOUD, DATA AND SECURITY
+     ============================================================ */
+  const CLOUD = [
+    { label: 'Availability', patterns: [
       pattern('multi-region', 'Multi-Region', 'The same application in several regions; one of them takes the writes.',
         'Users are spread over the world, and should read from nearby.',
         [name('router', 'Global routing', 'Global DNS'), list('regions', 'Regions, the main one first', 'Europe, US East, Asia'), name('app', 'Application', 'App'), name('db', 'Database', 'Database')],
@@ -240,8 +548,34 @@ const PatternLibrary = (() => {
             to(v.router, at(v.primary, v.app), 'normally'), to(v.router, at(v.standby, spare), 'after a disaster', '-.->'), 
             el(carrier, 'round'), to(at(v.primary, v.db), carrier, 'changes', '-.->'), to(at(v.standby, copy), carrier, 'receives', '-.-'));
         })
-    ] },
-    { label: 'Security', patterns: [
+    ] }
+  ];
+  const DATA = [
+    { label: 'Data platforms', patterns: [
+      pattern('data-lakehouse', 'Data Lakehouse', 'One store for raw files and for tables, refined in three layers.',
+        'Reports and machine learning should work on the same data, without a copy for each.',
+        [list('sources', 'Sources', 'Applications, Files, Events'), name('ingest', 'Ingestion', 'Ingestion'), list('layers', 'Layers', 'Bronze: raw, Silver: cleaned, Gold: curated'), name('catalogue', 'Governance', 'Catalogue'), list('consumers', 'Consumers', 'BI reports, Machine learning')],
+        (v) => flow('LR', el(v.sources, 'pill'), el(v.ingest, 'hex'), group('Lakehouse', [el(v.layers, 'store'), chain(v.layers)]), el(v.catalogue, 'round'), el(v.consumers),
+          to(v.sources, v.ingest), to(v.ingest, v.layers[0]), to(v.layers[v.layers.length - 1], v.consumers), to(v.catalogue, v.layers[v.layers.length - 1], 'governs', '-.->'))),
+      pattern('cdc', 'Change Data Capture', 'Reads a database’s log, and passes on every change as it happens.',
+        'Other systems need a database’s changes soon, without extra load on it or changes to the application.',
+        [name('app', 'Application', 'Application'), name('db', 'Database', 'Database'), name('connector', 'Connector', 'CDC connector'), name('topic', 'Change events', 'Change events'), list('targets', 'Targets', 'Search index, Cache, Data warehouse')],
+        (v) => flow('LR', el(v.app), el(v.db, 'store'), el(v.connector, 'hex'), el(v.topic, 'queue'), el(v.targets, 'store'), to(v.app, v.db, 'writes'), to(v.db, v.connector, 'log', '-.->'), to(v.connector, v.topic), to(v.topic, v.targets))),
+      pattern('etl', 'ETL and ELT', 'Brings data from many sources into a warehouse, in batches.',
+        'Reports need data from several systems in one form, and it may be some hours old.',
+        [choice('order', 'Order', [['etl', 'Transform, then load (ETL)'], ['elt', 'Load, then transform (ELT)']]), list('sources', 'Sources', 'CRM, ERP, Web shop'), name('warehouse', 'Warehouse', 'Data warehouse'), list('marts', 'Data marts', 'Sales, Finance')],
+        (v) => (v.order === 'etl'
+          ? flow('LR', el(v.sources, 'store'), group('Pipeline', [el(['Extract', 'Transform', 'Load'], 'hex'), chain(['Extract', 'Transform', 'Load'])]), el(v.warehouse, 'store'), el(v.marts), to(v.sources, 'Extract'), to('Load', v.warehouse), to(v.warehouse, v.marts))
+          : flow('LR', el(v.sources, 'store'), el(['Extract', 'Load'], 'hex'), group(v.warehouse, [el('Raw data', 'store'), el('Transform', 'hex'), el('Models', 'store'), chain(['Raw data', 'Transform', 'Models'])]), el(v.marts), to(v.sources, 'Extract'), chain(['Extract', 'Load', 'Raw data']), to('Models', v.marts)))),
+      pattern('streaming', 'Stream Processing', 'Works on events as they arrive instead of in nightly batches.',
+        'A result is only worth something within seconds. Lambda adds a batch layer that corrects it later; Kappa replays the stream instead.',
+        [choice('style', 'Architecture', [['kappa', 'Kappa: streams only'], ['lambda', 'Lambda: streams and batches']]), list('sources', 'Sources', 'Sensors, Clicks, Orders'), name('log', 'Event log', 'Event log'), name('speed', 'Stream processor', 'Stream processor'), name('serving', 'Serving store', 'Serving store'), list('consumers', 'Consumers', 'Dashboard, Alerts')],
+        (v) => flow('LR', el(v.sources, 'pill'), el(v.log, 'queue'), el(v.speed, 'hex'), v.style === 'lambda' && [el('Data lake', 'store'), el('Batch job', 'hex')], el(v.serving, 'store'), el(v.consumers),
+          to(v.sources, v.log), to(v.log, v.speed), v.style === 'kappa' ? to(v.log, v.speed, 'replay', '-.->') : [to(v.log, 'Data lake'), to('Data lake', 'Batch job'), to('Batch job', v.serving, 'exact, later')], to(v.speed, v.serving, v.style === 'lambda' ? 'fast' : ''), to(v.serving, v.consumers)))
+    ] }
+  ];
+  const SECURITY = [
+    { label: 'Identity & access', patterns: [
       pattern('zero-trust', 'Zero Trust', 'No request is trusted for where it comes from: each one is checked.',
         'People, devices and services reach your systems from anywhere, so a safe inside network no longer exists.',
         [list('subjects', 'Who asks', 'User, Service'), name('pep', 'Enforcement point', 'Access proxy'), name('pdp', 'Decision point', 'Policy engine'), list('signals', 'Signals', 'Identity, Device health, Threat intelligence'), list('resources', 'Resources', 'Application, Data')],
@@ -272,73 +606,6 @@ const PatternLibrary = (() => {
           return flow('LR', group(v.home, [el(v.user, 'pill'), el(v.idp, 'hex'), to(v.user, v.idp, 'signs in')]), group(v.host, [el(v.broker, 'hex'), el(v.app), to(v.broker, v.app, 'token')]),
             to(v.idp, v.broker, proof), to(v.broker, v.idp, `trusts (${v.protocol})`, '-.->'));
         })
-    ] },
-    { label: 'Data architecture', patterns: [
-      pattern('data-lakehouse', 'Data Lakehouse', 'One store for raw files and for tables, refined in three layers.',
-        'Reports and machine learning should work on the same data, without a copy for each.',
-        [list('sources', 'Sources', 'Applications, Files, Events'), name('ingest', 'Ingestion', 'Ingestion'), list('layers', 'Layers', 'Bronze: raw, Silver: cleaned, Gold: curated'), name('catalogue', 'Governance', 'Catalogue'), list('consumers', 'Consumers', 'BI reports, Machine learning')],
-        (v) => flow('LR', el(v.sources, 'pill'), el(v.ingest, 'hex'), group('Lakehouse', [el(v.layers, 'store'), chain(v.layers)]), el(v.catalogue, 'round'), el(v.consumers),
-          to(v.sources, v.ingest), to(v.ingest, v.layers[0]), to(v.layers[v.layers.length - 1], v.consumers), to(v.catalogue, v.layers[v.layers.length - 1], 'governs', '-.->'))),
-      pattern('cdc', 'Change Data Capture', 'Reads a database’s log, and passes on every change as it happens.',
-        'Other systems need a database’s changes soon, without extra load on it or changes to the application.',
-        [name('app', 'Application', 'Application'), name('db', 'Database', 'Database'), name('connector', 'Connector', 'CDC connector'), name('topic', 'Change events', 'Change events'), list('targets', 'Targets', 'Search index, Cache, Data warehouse')],
-        (v) => flow('LR', el(v.app), el(v.db, 'store'), el(v.connector, 'hex'), el(v.topic, 'queue'), el(v.targets, 'store'), to(v.app, v.db, 'writes'), to(v.db, v.connector, 'log', '-.->'), to(v.connector, v.topic), to(v.topic, v.targets))),
-      pattern('etl', 'ETL and ELT', 'Brings data from many sources into a warehouse, in batches.',
-        'Reports need data from several systems in one form, and it may be some hours old.',
-        [choice('order', 'Order', [['etl', 'Transform, then load (ETL)'], ['elt', 'Load, then transform (ELT)']]), list('sources', 'Sources', 'CRM, ERP, Web shop'), name('warehouse', 'Warehouse', 'Data warehouse'), list('marts', 'Data marts', 'Sales, Finance')],
-        (v) => (v.order === 'etl'
-          ? flow('LR', el(v.sources, 'store'), group('Pipeline', [el(['Extract', 'Transform', 'Load'], 'hex'), chain(['Extract', 'Transform', 'Load'])]), el(v.warehouse, 'store'), el(v.marts), to(v.sources, 'Extract'), to('Load', v.warehouse), to(v.warehouse, v.marts))
-          : flow('LR', el(v.sources, 'store'), el(['Extract', 'Load'], 'hex'), group(v.warehouse, [el('Raw data', 'store'), el('Transform', 'hex'), el('Models', 'store'), chain(['Raw data', 'Transform', 'Models'])]), el(v.marts), to(v.sources, 'Extract'), chain(['Extract', 'Load', 'Raw data']), to('Models', v.marts)))),
-      pattern('streaming', 'Stream Processing', 'Works on events as they arrive instead of in nightly batches.',
-        'A result is only worth something within seconds. Lambda adds a batch layer that corrects it later; Kappa replays the stream instead.',
-        [choice('style', 'Architecture', [['kappa', 'Kappa: streams only'], ['lambda', 'Lambda: streams and batches']]), list('sources', 'Sources', 'Sensors, Clicks, Orders'), name('log', 'Event log', 'Event log'), name('speed', 'Stream processor', 'Stream processor'), name('serving', 'Serving store', 'Serving store'), list('consumers', 'Consumers', 'Dashboard, Alerts')],
-        (v) => flow('LR', el(v.sources, 'pill'), el(v.log, 'queue'), el(v.speed, 'hex'), v.style === 'lambda' && [el('Data lake', 'store'), el('Batch job', 'hex')], el(v.serving, 'store'), el(v.consumers),
-          to(v.sources, v.log), to(v.log, v.speed), v.style === 'kappa' ? to(v.log, v.speed, 'replay', '-.->') : [to(v.log, 'Data lake'), to('Data lake', 'Batch job'), to('Batch job', v.serving, 'exact, later')], to(v.speed, v.serving, v.style === 'lambda' ? 'fast' : ''), to(v.serving, v.consumers)))
-    ] },
-    { label: 'Software architecture', patterns: [
-      pattern('hexagonal', 'Hexagonal Architecture', 'The domain in the middle; everything else plugs in through ports.',
-        'The rules of the business should be testable by themselves, and outlive databases and frameworks. Also called ports and adapters.',
-        [name('domain', 'Domain', 'Order domain'), list('driving', 'Driving adapters', 'REST API, Message listener, Command line'), list('driven', 'Driven adapters', 'Order database, Payment provider, Mailer'), name('inbound', 'Inbound port', 'Inbound port'), name('outbound', 'Outbound port', 'Outbound port')],
-        (v) => flow('LR', el(v.driving), group('Application', [el(v.inbound, 'round'), el(v.domain, 'hex'), el(v.outbound, 'round'), chain([v.inbound, v.domain, v.outbound])]), el(v.driven), to(v.driving, v.inbound), to(v.outbound, v.driven, 'implemented by'))),
-      pattern('clean-architecture', 'Clean Architecture', 'Layers around the business rules; dependencies only point inwards.',
-        'An application should live long, and its frameworks, user interface and database should stay replaceable.',
-        [list('entities', 'Entities', 'Order, Customer'), list('cases', 'Use cases', 'Place order'), list('adapters', 'Interface adapters', 'Controller, Repository'), list('outside', 'Frameworks and drivers', 'Web framework, Database')],
-        (v) => flow('LR', group('Frameworks and drivers', [el(v.outside)]), group('Interface adapters', [el(v.adapters)]), group('Use cases', [el(v.cases, 'round')]), group('Entities', [el(v.entities, 'hex')]),
-          v.outside.map((o, i) => to(o, v.adapters[i % v.adapters.length])), v.adapters.slice(v.outside.length).map((a) => to(v.outside[0], a)), to(v.adapters, v.cases), to(v.cases, v.entities))),
-      pattern('ddd', 'Domain-Driven Design', 'Splits a large domain into contexts, each with a language of its own.',
-        'A domain is too large for one model: the same word means different things to different teams.',
-        [choice('view', 'Show', [['map', 'Context map'], ['aggregate', 'Aggregate']]), name('core', 'Core context', 'Ordering'), list('supporting', 'Supporting contexts', 'Inventory, Billing'), list('generic', 'Generic contexts', 'Identity'), name('legacy', 'Legacy system', 'Legacy ERP'),
-          name('root', 'Aggregate root', 'Order'), list('parts', 'Entities in it', 'OrderLine'), list('values', 'Value objects', 'Money, Address')],
-        (v) => (v.view === 'map'
-          ? flow('LR', group('Generic', [el(v.generic, 'round')]), group('Core domain', [el(v.core, 'hex')]), group('Supporting', [el(v.supporting)]), el(v.legacy, 'parts'),
-            to(v.generic, v.core, 'open host service'), to(v.core, v.supporting, 'customer / supplier'), to(v.legacy, v.core, 'anti-corruption layer', '-.->'))
-          : classes(cls(v.root, ['+id', '+status', '+addPart()', '+confirm()'], 'aggregate root'), cls(v.parts, ['+id'], 'entity'), cls(v.values, [], 'value object'), cls(`${v.root}Repository`, [`+find(id) ${id(v.root)}`, `+save(${id(v.root)})`], 'repository'), cls(`${v.root}Confirmed`, ['+occurredAt'], 'domain event'),
-            rel(v.root, '*--', v.parts), rel(v.root, '*--', v.values), rel(`${v.root}Repository`, '..>', v.root, 'stores'), rel(v.root, '..>', `${v.root}Confirmed`, 'raises'))))
-    ] },
-    { label: 'Enterprise architecture', patterns: [
-      pattern('c4-views', 'C4 Views', 'One system at three levels: in its surroundings, its containers, its components.',
-        'You explain a system to different readers, each at the level of detail they need.',
-        [choice('level', 'Level', [['context', '1. System context'], ['container', '2. Containers'], ['component', '3. Components']]), name('person', 'Person', 'Customer'), name('system', 'System', 'Web shop'), list('externals', 'Other systems', 'Payment provider, Mail service'), name('web', 'Web application', 'Web application'), name('api', 'API', 'Shop API'), name('db', 'Database', 'Database'), list('components', 'Components of the API', 'Orders, Catalogue')],
-        (v) => {
-          if (v.level === 'context') {
-            return c4('C4Context', c4el('Person', v.person, 'Uses the system'), c4el('System', v.system, 'What this is about'), c4el('System_Ext', v.externals), c4rel(v.person, v.system, 'Uses'), c4rel(v.system, v.externals, 'Calls'));
-          }
-          if (v.level === 'container') {
-            return c4('C4Container', c4el('Person', v.person, 'Uses the system'), boundary('System_Boundary', v.system, [c4el('Container', v.web, 'JavaScript', 'What people see'), c4el('Container', v.api, 'HTTP', 'What it can do'), c4el('ContainerDb', v.db, 'SQL', 'What it keeps')]), c4el('System_Ext', v.externals),
-              c4rel(v.person, v.web, 'Uses'), c4rel(v.web, v.api, 'Calls', 'JSON'), c4rel(v.api, v.db, 'Reads and writes'), c4rel(v.api, v.externals, 'Calls'));
-          }
-          return c4('C4Component', c4el('Container', v.web, 'JavaScript', 'What people see'), boundary('Container_Boundary', v.api, [c4el('Component', v.components, 'Module')]), c4el('ContainerDb', v.db, 'SQL', 'What it keeps'),
-            c4rel(v.web, v.components, 'Calls', 'JSON'), c4rel(v.components, v.db, 'Reads and writes'));
-        }),
-      pattern('application-landscape', 'Application Landscape', 'All applications by business area, and how they are connected.',
-        'You plan changes or look for overlaps, and need to see what there is.',
-        [sets('areas', 'Areas and applications', 'Sales: CRM, Web shop\nOperations: ERP, Warehouse system\nFinance: Accounting, Reporting'), flag('hub', 'Connect them through a platform'), name('platform', 'Platform', 'Integration platform')],
-        (v) => flow('LR', v.areas.slice(0, Math.ceil(v.areas.length / 2)).map(([area, apps]) => group(area, [el(apps)])), v.hub && el(v.platform, 'hex'), v.areas.slice(Math.ceil(v.areas.length / 2)).map(([area, apps]) => group(area, [el(apps)])),
-          v.areas.map(([, apps], i) => (v.hub ? (i < v.areas.length / 2 ? to(apps, v.platform, '', '<-->') : to(v.platform, apps, '', '<-->')) : (i ? to(v.areas[i - 1][1][0], apps[0]) : []))))),
-      pattern('capability-map', 'Capability Map', 'What a business does, whatever its teams and systems are.',
-        'You discuss strategy or investments, and need a stable picture that doesn’t change with the organisation.',
-        [sets('areas', 'Areas and capabilities', 'Customers: Marketing, Sales, Service\nProducts: Design, Pricing, Quality\nSupply: Purchasing, Stock, Delivery\nSupport: Finance, People, IT')],
-        (v) => flow('LR', v.areas.map(([area, abilities]) => group(area, [el(abilities.map((a) => at(area, a)), 'round'), chain(abilities.map((a) => at(area, a)), '~~~')], 'LR')), v.areas.slice(2).map(([area, abilities], i) => to(at(v.areas[i][0], v.areas[i][1][v.areas[i][1].length - 1]), at(area, abilities[0]), '', '~~~'))))
     ] }
   ];
 
@@ -442,7 +709,7 @@ const PatternLibrary = (() => {
         'Several classes do the same with small differences.',
         [name('base', 'Abstract class', 'AbstractClass'), list('concrete', 'Concrete classes', 'ConcreteClassA, ConcreteClassB'), list('steps', 'Steps', 'stepOne, stepTwo')],
         (v) => {
-          const steps = v.steps.map((s) => `#${s.replace(/[^\p{L}\p{N}_]/gu, '') || 'step'}()`);
+          const steps = v.steps.map((s) => `#${word(s)}()`);
           return classes(cls(v.base, ['+templateMethod()', ...steps.map((s) => s + '*')], 'abstract'), cls(v.concrete, steps), rel(v.base, '<|--', v.concrete));
         }),
       pattern('visitor', 'Visitor', 'Adds operations to a set of classes without changing them.',
@@ -536,6 +803,11 @@ const PatternLibrary = (() => {
         (v) => flow('LR', el(v.sender), el(v.channel, 'queue'), el('Expired?', 'choice'), el(v.receiver), el(v.late, 'queue'), to(v.sender, v.channel, 'valid for 5 min'), to(v.channel, 'Expired?'), to('Expired?', v.receiver, 'no'), to('Expired?', v.late, 'yes', '-.->')))
     ] },
     { label: 'Routing', patterns: [
+      pattern('message-broker', 'Message Broker', 'Takes messages in, routes them, and keeps them until they are fetched.',
+        'Senders and receivers work at a different pace, or aren’t always online at the same time.',
+        [name('broker', 'Broker', 'Message broker'), list('producers', 'Producers', 'Web shop, Back office'), name('exchange', 'Router', 'Exchange'), list('consumers', 'Consumers', 'Billing, Warehouse, Mailer')],
+        (v) => flow('LR', el(v.producers), group(v.broker, [el(v.exchange, 'hex'), el(v.consumers.map((c) => `${c} queue`), 'queue'), to(v.exchange, v.consumers.map((c) => `${c} queue`))]), el(v.consumers),
+          to(v.producers, v.exchange, 'sends'), v.consumers.map((c) => to(`${c} queue`, c)))),
       pattern('pipes-and-filters', 'Pipes and Filters', 'Large work as small, independent steps, joined by channels.',
         'Steps should be changed, reordered or tested by themselves.',
         [IN, list('filters', 'Steps', 'Decrypt, Authenticate, Remove duplicates'), OUT],
@@ -693,19 +965,236 @@ const PatternLibrary = (() => {
     ] }
   ];
 
+  /* ============================================================
+     WHAT EACH PATTERN GAINS AND COSTS, AND WHAT TO COMPARE IT WITH
+     ============================================================ */
+  // Catalogues overlap: the same idea often has a name in each. So a pattern is described where it
+  // belongs, and this says which others are alike, and what the difference is.
+  const NOTES = {
+    /* ---------- Enterprise views ---------- */
+    'capability-map': ['A stable picture that business and IT both understand, to hang costs, systems and plans on.', 'It says what is done, not how or how well. Agreeing on the names takes time.', { 'application-landscape': 'the systems behind the capabilities', subdomains: 'also cuts up a business, but to design software' }],
+    'application-landscape': ['Shows overlaps, gaps and dependencies between systems at a glance.', 'Out of date soon unless somebody owns it. Says nothing about the inside of a system.', { 'capability-map': 'what the business does, whatever the systems are', 'c4-views': 'goes inside one of the systems', 'context-map': 'shows models and teams, not applications' }],
+    'c4-views': ['Each reader gets the right level of detail, with the same few symbols throughout.', 'Several diagrams to keep in step. Shows structure, not behaviour.', { 'application-landscape': 'many systems at once, without their inside', 'context-map': 'why systems are cut the way they are' }],
+
+    /* ---------- Architecture styles ---------- */
+    layered: ['Simple, well known, and easy to start with. Layers can be tested and replaced one by one.', 'A new feature touches every layer. The domain tends to depend on the database.', { hexagonal: 'the domain depends on nothing, not even storage', 'clean-architecture': 'layers too, but all dependencies point inwards', 'modular-monolith': 'cuts by topic instead of by technique' }],
+    hexagonal: ['The domain can be tested without a database or a user interface, and technology can be exchanged.', 'More interfaces and mapping. Too much for an application that mostly stores and shows data.', { 'clean-architecture': 'the same principle, with more layers inside', layered: 'simpler, but the domain depends on storage', adapter: 'the same idea for a single class', 'anticorruption-layer': 'an adapter that protects a whole model' }],
+    'clean-architecture': ['Business rules outlive frameworks, databases and user interfaces.', 'Many small classes and mappings between layers. Slow to set up for a small application.', { hexagonal: 'the same principle, with ports instead of fixed layers', layered: 'simpler, but dependencies point down to the database' }],
+    'modular-monolith': ['Clear boundaries with one deployment, one database and calls in memory. Modules can become services later.', 'Boundaries need discipline. Everything is released and scaled together.', { microservices: 'the same boundaries, over a network', 'bounded-context': 'helps to find the modules', layered: 'cuts by technique instead of by topic' }],
+    microkernel: ['Features can be added, removed or sold separately without touching the core.', 'The plug-in interface is hard to change later, and plug-ins can get in each other’s way.', { strategy: 'the same idea inside a class', 'modular-monolith': 'modules that are always there' }],
+    pipeline: ['Steps are simple, easy to test, and can be reused and reordered.', 'Poor for anything interactive. The slowest step sets the pace.', { 'pipes-and-filters': 'the same principle between systems, with channels', streaming: 'for events that never end', 'chain-of-responsibility': 'one of the steps handles the request, not all' }],
+    esb: ['Existing applications can be combined and reused, whatever their protocols and formats are.', 'The bus becomes a bottleneck and a single point of failure, and the team behind it as well.', { microservices: 'simple connections, and the logic in the services', 'event-bus': 'only passes events on, without logic', 'message-bus': 'the integration pattern behind it', 'canonical-data-model': 'the common format that a bus often uses' }],
+    microservices: ['Teams release by themselves, and services scale and fail separately.', 'A distributed system: network failures, data that is consistent later, and a lot to operate.', { 'modular-monolith': 'the same boundaries without the network; often the better start', 'bounded-context': 'a good size for a service', esb: 'shared services with the logic in the middle' }],
+    'event-bus': ['Parts don’t know each other, so new ones can listen without changing the others. Scales well.', 'The whole flow is nowhere to be read, and is hard to debug. Data is consistent only later.', { 'publish-subscribe-channel': 'the channel that it is built on', observer: 'the same idea between objects', 'domain-event': 'what a good event says', 'process-manager': 'when somebody has to keep track of the flow' }],
+    serverless: ['No servers to run, costs follow use, and it scales by itself.', 'Slow first calls, limits on run time, and a close tie to one provider.', { microservices: 'services that always run, on your own terms', 'event-bus': 'what usually sets functions off' }],
+
+    /* ---------- Domain-driven design ---------- */
+    subdomains: ['Effort goes where it pays off, and you don’t build what you can buy.', 'What is core changes over time, and opinions on it differ.', { 'bounded-context': 'the solution to a subdomain: a model and its boundary', 'capability-map': 'the same exercise for the whole business' }],
+    'bounded-context': ['Each model stays small and clear, and each team has a language of its own.', 'The same thing exists in several models, and has to be translated between them.', { 'context-map': 'shows how contexts are connected', subdomains: 'the problem that a context solves', microservices: 'one way to deploy it', 'modular-monolith': 'another way to deploy it' }],
+    'context-map': ['Makes dependencies between teams and models visible before they hurt.', 'Must be kept up to date, and be honest about who has the say.', { 'bounded-context': 'what is on the map', 'application-landscape': 'shows systems instead of models' }],
+    partnership: ['Both sides get what they need, without an extra layer between them.', 'A lot of coordination. Either team can hold up the other.', { 'shared-kernel': 'shares code as well, not only plans', 'customer-supplier': 'when one side depends on the other' }],
+    'shared-kernel': ['No translation for the common part, and no second version of it.', 'Nobody can change it alone. It tends to grow.', { partnership: 'shares plans but no model', 'canonical-data-model': 'a common format for messages, not a common model' }],
+    'customer-supplier': ['The downstream team can rely on what it gets, and has a say in it.', 'Only works while the upstream team has the time and the will.', { conformist: 'when upstream doesn’t listen', partnership: 'when both depend on each other', 'anticorruption-layer': 'when the upstream model doesn’t suit you' }],
+    conformist: ['Simple: nothing to translate, and nothing to negotiate.', 'Upstream decides what your model looks like, and its changes hit you directly.', { 'anticorruption-layer': 'costs more, but keeps your model your own', 'customer-supplier': 'when upstream does listen' }],
+    'anticorruption-layer': ['Your model stays clean, and the other system can be replaced later.', 'One more layer to build and maintain, for every change on either side.', { conformist: 'takes the other model as it is, and saves the layer', adapter: 'the same idea for one class', facade: 'often one of its parts', 'message-translator': 'the same idea for messages', 'strangler-fig': 'often needs one while old and new live side by side' }],
+    'open-host-service': ['One interface to maintain for any number of users.', 'It can’t suit everyone, and has to stay compatible for a long time.', { 'customer-supplier': 'for a few users with their own wishes', 'api-gateway': 'a technical entrance, without a model of its own', 'canonical-data-model': 'a common format that belongs to nobody in particular' }],
+    'separate-ways': ['Complete freedom on both sides, and no dependency.', 'The same work is done twice, and bringing the two together later is expensive.', { 'shared-kernel': 'the opposite: one common part', conformist: 'a cheap way to connect after all' }],
+    entity: ['Its history and references stay right, whatever changes about it.', 'Identity has to come from somewhere, and changing state makes it harder to reason about.', { 'value-object': 'when only the values matter; prefer that where you can', aggregate: 'a group of entities with one in charge' }],
+    'value-object': ['Safe to share, easy to test, and has rules such as “never negative” in one place.', 'A change means a new object, and it takes some mapping to store.', { entity: 'when it matters which one it is', flyweight: 'shares objects to save memory, not for their meaning', dto: 'carries data between systems, without any rules' }],
+    aggregate: ['Rules always hold, and it is clear what is saved together.', 'Too large, and people block each other; too small, and rules span several of them.', { entity: 'what it is made of', 'domain-event': 'how it tells other aggregates', composite: 'a tree of objects, without rules for changing it', 'ddd-repository': 'loads and saves it as a whole' }],
+    'domain-event': ['Says in the words of the business what happened, and keeps the parts independent.', 'Names and contents are hard to change once others rely on them.', { observer: 'the same mechanism, without a business meaning', 'event-sourcing': 'keeps the events as the only record', outbox: 'gets it to other services safely', 'message-types': 'an event as a message between systems' }],
+    'domain-service': ['Keeps rules that span objects in the model, with a name of their own.', 'Used too often, it leaves objects without any behaviour.', { 'service-layer': 'runs the use cases, and has no business rules itself', aggregate: 'the better place, if one aggregate can do it', 'transaction-script': 'all logic in procedures' }],
+    'ddd-repository': ['The model stays free of storage, and can be tested with a repository in memory.', 'Queries for lists and reports don’t fit it well.', { 'eaa-repository': 'the same name: for any object, with queries', 'data-mapper': 'often what is behind it', cqrs: 'a model of its own for queries' }],
+    'ddd-factory': ['No half-finished objects, and rules for creation in one place.', 'One more class. Where creating is simple, a constructor will do.', { 'factory-method': 'the same name: lets subclasses choose the class', 'abstract-factory': 'creates families of objects that match', builder: 'creates step by step' }],
+
+    /* ---------- Microservices ---------- */
+    'api-gateway': ['One address for clients, and one place for sign-in, limits and logging.', 'One more part that must not fail, and that can become a bottleneck for teams.', { bff: 'one gateway for each kind of client', facade: 'the same idea inside a program', 'service-mesh': 'for traffic between services, not from outside', 'api-composition': 'when it also puts answers together' }],
+    bff: ['Each client gets exactly what it needs, and its team can change its backend alone.', 'More to run, and similar code in each of them.', { 'api-gateway': 'one for all clients', 'remote-facade': 'the same idea for objects: few large calls', 'api-composition': 'what each of them usually does' }],
+    'service-discovery': ['Instances can come, go and move without anyone changing a configuration.', 'The registry has to be up and right at all times. Many platforms have one built in.', { 'service-mesh': 'does this too, out of sight of the services', 'dynamic-router': 'receivers that register with a router' }],
+    'database-per-service': ['Services change their data freely, and choose the kind of database that fits.', 'No transactions or joins across services.', { saga: 'replaces the transaction', 'api-composition': 'replaces the join', cqrs: 'replaces a join over a lot of data', 'bounded-context': 'says which data belongs together' }],
+    saga: ['Keeps data of several services in step without locking them.', 'Others see states in between, and every step needs a way to undo it.', { 'process-manager': 'the same role in messaging, for any process', 'unit-of-work': 'all or nothing within one database', outbox: 'makes sure that each step is announced', 'database-per-service': 'why a saga is needed' }],
+    'api-composition': ['Simple, and the data is always current.', 'As slow as the slowest service, and unavailable when one of them is. Poor for large amounts.', { cqrs: 'a prepared copy, for large or frequent queries', 'scatter-gather': 'the same idea with messages', bff: 'often the place where it happens' }],
+    cqrs: ['Reads and writes each get the best model, and scale separately.', 'Twice the models, and what is read can be a little old.', { 'event-sourcing': 'often used together, but neither needs the other', 'api-composition': 'simpler, as long as the amounts are small', 'ddd-repository': 'the side that writes' }],
+    'event-sourcing': ['A complete history, and new views of the past can be made at any time.', 'Hard to change old events, and to query without projections. Deleting personal data is difficult.', { cqrs: 'provides the views to query', 'domain-event': 'what is stored', memento: 'keeps states instead of changes', 'message-store': 'keeps messages to look at, not as the truth' }],
+    outbox: ['No message is lost, and none is sent for a change that failed.', 'Messages can arrive twice, and the relay needs looking after.', { 'guaranteed-delivery': 'the same promise from the messaging system', 'idempotent-receiver': 'copes with messages that arrive twice', cdc: 'one way to build the relay', 'transactional-client': 'when database and messaging share a transaction' }],
+    'circuit-breaker': ['Failures don’t spread, callers get an answer at once, and the service can recover.', 'The limits take some tuning, and you need an answer for when it is open.', { retry: 'for short failures; put it inside the breaker', bulkhead: 'limits the damage, whatever the cause', proxy: 'how it is usually built' }],
+    bulkhead: ['One failing dependency leaves the others alone.', 'Some resources stay unused, and the sizes have to be chosen.', { 'circuit-breaker': 'stops the calls altogether', 'competing-consumers': 'a pool for work instead of calls' }],
+    retry: ['Hides short failures from people and other systems.', 'Adds load to a service in trouble, and needs calls that can be repeated safely.', { 'circuit-breaker': 'stops when it doesn’t help', 'idempotent-receiver': 'makes repeating safe', 'dead-letter-channel': 'where messages go after the last try' }],
+    sidecar: ['Common tasks work alike in every language, without changing the services.', 'One more process for each instance, and a little more delay.', { 'service-mesh': 'sidecars everywhere, steered from one place', decorator: 'the same idea for an object', proxy: 'what it is when it carries the traffic' }],
+    'service-mesh': ['Encryption, retries and traffic rules for all services, without code.', 'Complex to run, and worth it only for many services.', { sidecar: 'the building block', 'api-gateway': 'for traffic from outside', 'control-bus': 'the same idea for messaging' }],
+    'strangler-fig': ['Small steps with little risk, and each brings something at once.', 'Two systems to run for a long time, and data to keep in step.', { 'anticorruption-layer': 'protects the new model from the old', 'content-based-router': 'the facade, for messages', facade: 'what stands in front' }],
+
+    /* ---------- Enterprise application architecture ---------- */
+    'transaction-script': ['Easy to write and to follow.', 'Code is repeated as the logic grows.', { 'domain-model': 'for rules that are complicated', 'service-layer': 'a similar entrance, with the logic behind it' }],
+    'domain-model': ['Complicated rules stay in order, and can be tested by themselves.', 'Takes practice, and some effort to store.', { 'transaction-script': 'for logic that is simple', aggregate: 'adds boundaries to a large model', 'data-mapper': 'stores it without tying it to the database' }],
+    'service-layer': ['One definition of what the application can do, with its transactions and permissions.', 'An empty layer when there is only one user interface.', { facade: 'the same idea for any subsystem', 'domain-service': 'business rules, not use cases', 'remote-facade': 'for callers on another computer' }],
+    'table-data-gateway': ['All SQL for a table is in one place, and easy to find.', 'Works with rows, not with objects of the business.', { 'row-data-gateway': 'one object for each row', 'data-mapper': 'for real objects' }],
+    'row-data-gateway': ['Simple objects that match the table, and easy to generate.', 'Business logic has to live somewhere else.', { 'active-record': 'the same, with the logic in it', 'table-data-gateway': 'one object for the whole table' }],
+    'active-record': ['Little code: data, logic and storage in one class.', 'Objects and tables have to match, and logic is hard to test without a database.', { 'data-mapper': 'keeps the two apart', 'row-data-gateway': 'the same without logic' }],
+    'data-mapper': ['Objects and tables can change separately, and the model knows nothing of the database.', 'The most complicated of them. Best left to a library.', { 'active-record': 'simpler, while objects match tables', 'ddd-repository': 'hides it from the model', 'message-translator': 'the same idea between systems' }],
+    'eaa-repository': ['Queries read like the business, and live in one place.', 'Can become a collection of special queries.', { 'ddd-repository': 'the same name: one for each aggregate, without free queries', 'data-mapper': 'does the work behind it' }],
+    'unit-of-work': ['Everything is saved together and in the right order, in one short transaction.', 'Has to know about every change. Only works within one database.', { saga: 'across several services', 'identity-map': 'usually used together', 'transactional-client': 'includes messages as well' }],
+    'identity-map': ['No conflicting copies, and fewer queries.', 'Uses memory, and can show old data if it is kept too long.', { 'unit-of-work': 'notes what has changed in those objects', flyweight: 'also shares objects, but to save memory' }],
+    'lazy-load': ['Starts fast, and loads only what is needed.', 'Easily leads to very many small queries, and to surprises when the connection is closed.', { proxy: 'one way to build it', 'claim-check': 'the same idea for messages' }],
+    mvc: ['Views can be added or changed without touching the logic.', 'Over time, controllers tend to collect logic that belongs in the model.', { 'front-controller': 'one entrance before the controllers', observer: 'tells views about changes', layered: 'the same separation for a whole application' }],
+    'front-controller': ['What every request needs is written once.', 'Every request depends on it.', { 'api-gateway': 'the same idea in front of services', mvc: 'what happens after it', 'chain-of-responsibility': 'how the common steps are often built' }],
+    'remote-facade': ['Far fewer calls over the network.', 'Methods made for one client suit others badly.', { facade: 'makes things simpler, not fewer', dto: 'what it sends and receives', bff: 'the same idea for services' }],
+    dto: ['Few calls, and the inside stays hidden from the outside.', 'More classes, and mapping in both directions.', { 'remote-facade': 'where it is used', 'value-object': 'has meaning and rules; this has neither', 'message-types': 'the same as a message' }],
+    'optimistic-lock': ['Nobody has to wait, and no locks are left behind.', 'The slower one learns about it only when saving.', { 'pessimistic-lock': 'prevents the conflict beforehand', 'idempotent-receiver': 'also uses a number to notice what is out of date' }],
+    'pessimistic-lock': ['Nobody loses work.', 'Others have to wait, and forgotten locks need a time limit.', { 'optimistic-lock': 'when conflicts are rare' }],
+
+    /* ---------- Cloud ---------- */
+    'multi-region': ['Fast for readers everywhere, and a copy of the data in each region.', 'Writes travel to the main region, and readers can be a little behind.', { 'active-active': 'takes writes everywhere', 'disaster-recovery': 'the other regions only wait' }],
+    'active-active': ['Losing a site is hardly noticed, and all of them do useful work.', 'Conflicting changes have to be resolved. The most expensive of the three.', { 'multi-region': 'one region for writes, so no conflicts', 'disaster-recovery': 'cheaper, with an interruption' }],
+    'disaster-recovery': ['Much cheaper than running twice. The strategy sets the balance.', 'An interruption, and perhaps the loss of the last changes. Only works if it is practised.', { 'active-active': 'without an interruption', 'multi-region': 'the other regions are in use all the time' }],
+
+    /* ---------- Data ---------- */
+    'data-lakehouse': ['One copy of the data for reports and for machine learning, in open formats.', 'Takes experienced people, and the layers need clear owners.', { etl: 'a classic warehouse, filled in batches', streaming: 'when results are needed within seconds' }],
+    cdc: ['Others get changes within seconds, and the application stays as it is.', 'Shows tables and not business events, and ties others to the structure of the database.', { outbox: 'announces business events on purpose', etl: 'copies in batches', 'domain-event': 'says why something changed' }],
+    etl: ['Proven and easy to check, and spares the sources during the day.', 'Data is hours old, and one failed run leaves a gap.', { cdc: 'passes each change on at once', 'data-lakehouse': 'keeps the raw data as well', streaming: 'works on events as they come', 'message-translator': 'the transformation, for a single message' }],
+    streaming: ['Results within seconds, and peaks are spread out by the log.', 'Late and repeated events are hard to get right, and it runs all the time.', { etl: 'simpler, if hours are soon enough', pipeline: 'the same steps for data that has an end', 'event-sourcing': 'a log of events as the truth of one application' }],
+
+    /* ---------- Security ---------- */
+    'zero-trust': ['A stolen password or one broken machine opens far less.', 'Every system has to take part, and the policies need constant care.', { 'identity-federation': 'where the identity comes from', 'service-mesh': 'does it for traffic between services', 'api-gateway': 'a common place to enforce it' }],
+    oauth: ['Apps never see passwords, and access can be limited and taken back.', 'Easy to get wrong, so use a library. It says what is allowed, not who somebody is.', { 'identity-federation': 'says who somebody is', 'api-gateway': 'where tokens are often checked', 'zero-trust': 'checks every request, not only the token' }],
+    'identity-federation': ['One sign-in for people, no passwords to keep for you, and those who leave lose access.', 'You depend on the other side’s care, and on its being available.', { oauth: 'says what an app is allowed to do', 'anticorruption-layer': 'the same idea: translate foreign roles to yours' }],
+
+    /* ---------- Design patterns ---------- */
+    'abstract-factory': ['Products always match, and a whole family can be exchanged in one place.', 'A new kind of product changes every factory.', { 'factory-method': 'for a single product', builder: 'for one complicated object', prototype: 'copies instead of creating' }],
+    builder: ['Readable creation of complicated objects, and the same steps for different results.', 'One more class for each kind of product.', { 'abstract-factory': 'creates families in one step', 'ddd-factory': 'makes sure the result is valid', composite: 'what builders often build' }],
+    'factory-method': ['New products fit in without changing the code that uses them.', 'Often needs a subclass just to create one object.', { 'abstract-factory': 'for families of products', 'template-method': 'the same idea for a step of an algorithm', prototype: 'without subclasses' }],
+    prototype: ['Quick copies, also of objects whose class you don’t know.', 'Copying objects that refer to each other is hard to get right.', { 'factory-method': 'creates from a class', memento: 'a copy to go back to' }],
+    singleton: ['One instance that is easy to reach.', 'Global state: hidden dependencies, and hard to test. Often it is better to pass the object in.', { flyweight: 'a few shared objects instead of one', facade: 'often there only once' }],
+    adapter: ['Existing classes can be used without changing them.', 'One more layer that only translates.', { bridge: 'planned beforehand, not added later', decorator: 'keeps the interface and adds to it', facade: 'a new, simpler interface', 'channel-adapter': 'the same idea for a whole application', 'anticorruption-layer': 'the same idea for a whole model' }],
+    bridge: ['Both sides can grow without a class for each combination.', 'Harder to follow, and too much while there is only one implementation.', { adapter: 'makes things fit afterwards', strategy: 'exchanges one algorithm, not a whole side' }],
+    composite: ['Clients treat a part and the whole alike, and new parts fit in easily.', 'Hard to limit what may be put into what.', { decorator: 'has one child, and adds to it', iterator: 'goes through it', visitor: 'adds operations to it' }],
+    decorator: ['Abilities can be combined freely, and added while the program runs.', 'Many small objects, and the order can matter.', { proxy: 'the same structure, but controls access', adapter: 'changes the interface', composite: 'has many children', sidecar: 'the same idea for a service' }],
+    facade: ['Clients are simple, and don’t notice changes behind it.', 'Can grow into an object that knows everything.', { adapter: 'fits an interface that is given', mediator: 'the parts know it and talk through it', 'api-gateway': 'the same idea in front of services', 'service-layer': 'the same idea for an application' }],
+    flyweight: ['Saves a lot of memory when there are many objects.', 'Harder to read, and the rest of the state has to be passed in each time.', { singleton: 'one object instead of a few', 'identity-map': 'shares records, so that there is only one copy' }],
+    proxy: ['Adds checks, caching or remote access, and neither side notices.', 'Hides that a call can be slow or fail.', { decorator: 'adds abilities, and doesn’t control access', adapter: 'changes the interface', 'circuit-breaker': 'a proxy that stops calls', 'smart-proxy': 'the same idea for messages' }],
+    'chain-of-responsibility': ['Handlers can be added and reordered without touching the sender.', 'A request can fall through without anyone handling it.', { command: 'the request as an object', decorator: 'every link does its part', 'content-based-router': 'decides in one place', 'pipes-and-filters': 'every step works on the message' }],
+    command: ['Actions can be undone, logged, queued and combined.', 'A class for every action.', { memento: 'keeps the state for undo', strategy: 'how something is done, not what', 'message-types': 'a command sent to another system' }],
+    interpreter: ['The grammar is easy to change and to extend.', 'Slow and unwieldy for large languages; use a parser there.', { composite: 'the structure of its expressions', visitor: 'adds operations to them' }],
+    iterator: ['Clients don’t depend on how a collection is built, and several can go through it at once.', 'Most languages have it built in.', { composite: 'what it often goes through', visitor: 'does something with each element', 'polling-consumer': 'the same idea for messages' }],
+    mediator: ['Objects can be reused by themselves, and their interplay is in one place.', 'The mediator can become large and complicated.', { observer: 'without anyone in the middle who decides', facade: 'the parts don’t know about it', 'process-manager': 'the same role between systems', 'message-broker': 'the same role for messages' }],
+    memento: ['Going back is easy, and private state stays private.', 'Can take a lot of memory.', { command: 'undoes by doing the opposite', 'event-sourcing': 'keeps changes instead of states', prototype: 'copies to use, not to keep' }],
+    observer: ['The subject knows nothing about its observers, and they can come and go.', 'Unexpected chains of updates, and observers that are never removed.', { mediator: 'one object that decides who does what', 'publish-subscribe-channel': 'the same idea between systems', 'domain-event': 'gives it a business meaning' }],
+    state: ['Each state has its behaviour in one place, and new ones are easy to add.', 'Too much for a few states that rarely change.', { strategy: 'the same structure, but chosen from outside', 'circuit-breaker': 'a well-known example' }],
+    strategy: ['Algorithms can be exchanged and tested by themselves.', 'Clients have to know the difference. In many languages a function will do.', { state: 'changes by itself', 'template-method': 'varies steps through subclasses', microkernel: 'the same idea for a whole system' }],
+    'template-method': ['The common part is written once, and the order is always right.', 'Subclasses are tied closely to the base class.', { strategy: 'exchanges the whole algorithm, without subclasses', 'factory-method': 'a step that creates something' }],
+    visitor: ['New operations without touching the classes, each in one place.', 'A new class of element changes every visitor.', { iterator: 'goes through elements, but does nothing with them', composite: 'what it often visits', interpreter: 'often uses it' }],
+
+    /* ---------- Integration: channels ---------- */
+    'point-to-point-channel': ['Each message is handled once, and several receivers can share the work.', 'A second interested system gets nothing.', { 'publish-subscribe-channel': 'a copy for everyone', 'competing-consumers': 'several receivers on it' }],
+    'publish-subscribe-channel': ['New subscribers can join without changing the publisher.', 'You don’t see who listens, and everyone gets everything.', { 'point-to-point-channel': 'for one receiver', 'recipient-list': 'the sender’s side decides who gets it', observer: 'the same idea inside a program', 'durable-subscriber': 'for those who aren’t always there' }],
+    'datatype-channel': ['Receivers know what to expect without looking into the message.', 'Many channels to set up and manage.', { 'content-based-router': 'sorts a channel with mixed messages', 'selective-consumer': 'picks its own from a mixed channel' }],
+    'invalid-message-channel': ['Mistakes become visible, and don’t hold up the rest.', 'Somebody has to look into it.', { 'dead-letter-channel': 'for messages that couldn’t be delivered', 'message-filter': 'drops what isn’t wanted, rather than what is wrong' }],
+    'dead-letter-channel': ['Nothing disappears, and one bad message doesn’t block the queue.', 'Needs an alarm, and a way to send messages again.', { 'invalid-message-channel': 'arrived, but can’t be understood', 'message-expiration': 'one of the reasons a message ends here', retry: 'what should happen before' }],
+    'guaranteed-delivery': ['Messages survive a crash on either side.', 'Slower, and takes disk space while a receiver is away.', { outbox: 'includes the change in your database', 'durable-subscriber': 'the same for subscribers that are away', 'idempotent-receiver': 'they may arrive twice' }],
+    'channel-adapter': ['Connects applications that can’t be changed.', 'Depends on the inside of the application, such as its tables.', { 'messaging-gateway': 'inside the application, for its own code', adapter: 'the same idea for a class', 'service-activator': 'calls a service for a message' }],
+    'messaging-bridge': ['Two messaging systems work like one, without changes to applications.', 'Must run reliably, and can deliver twice or send messages in circles.', { 'channel-adapter': 'connects an application', 'message-translator': 'when formats differ too' }],
+    'message-bus': ['Applications can be added or removed easily.', 'Everyone has to agree on formats and channels.', { 'message-broker': 'routes as well', 'canonical-data-model': 'the common format it needs', esb: 'an architecture that is built on it' }],
+
+    /* ---------- Integration: messages ---------- */
+    'message-types': ['It is clear what the sender expects: an action, or nothing at all.', 'In practice they get mixed, such as events that are really commands.', { 'request-reply': 'when an answer is expected', 'domain-event': 'an event in the words of the business', command: 'the same idea inside a program' }],
+    'request-reply': ['An answer, without both sides having to be there at once.', 'More complicated than a call, and you need a plan for answers that never come.', { 'correlation-identifier': 'matches replies to requests', 'return-address': 'says where the reply goes', 'remote-facade': 'a direct call, if both are there' }],
+    'return-address': ['One replier can serve any number of requestors.', 'The replier has to be trusted to use it, and the address to exist.', { 'correlation-identifier': 'finds the right request afterwards', 'request-reply': 'where it is used' }],
+    'correlation-identifier': ['Many requests can be open at once, and a flow can be followed through all systems.', 'Every system along the way has to pass it on.', { 'return-address': 'finds the right channel', 'message-history': 'the way that a message took', aggregator: 'uses it to find what belongs together' }],
+    'message-sequence': ['Any amount of data gets through.', 'The receiver has to collect, sort and notice what is missing.', { 'claim-check': 'sends a ticket instead of the data', resequencer: 'puts pieces in order', splitter: 'cuts by meaning, not by size' }],
+    'message-expiration': ['Nobody acts on old information, and queues stay short.', 'Clocks have to agree, and the sender doesn’t learn about it.', { 'dead-letter-channel': 'where they end up', 'message-filter': 'drops for other reasons' }],
+
+    /* ---------- Integration: routing ---------- */
+    'message-broker': ['Senders and receivers know only the broker, and rules are in one place.', 'A central part that everything depends on.', { 'message-bus': 'without rules in the middle', esb: 'an architecture around it', mediator: 'the same role between objects', 'content-based-router': 'the simplest rule in it' }],
+    'pipes-and-filters': ['Steps can be reused, reordered, and run side by side.', 'Much passing on and converting. Errors are hard to handle halfway.', { pipeline: 'the same principle inside one program', 'routing-slip': 'steps that differ for each message', 'chain-of-responsibility': 'stops at the one that handles it' }],
+    'content-based-router': ['Senders don’t need to know the receivers.', 'Has to be changed whenever a receiver is added.', { 'dynamic-router': 'receivers register themselves', 'message-filter': 'one way out, or none', 'recipient-list': 'several receivers for one message', 'selective-consumer': 'the receivers choose' }],
+    'message-filter': ['Receivers only get what matters to them.', 'Dropped messages are gone without a trace.', { 'content-based-router': 'finds a place for every message', 'selective-consumer': 'the receiver filters by itself', 'content-filter': 'drops parts of a message' }],
+    'dynamic-router': ['Receivers come and go without changing the router.', 'Rules can contradict each other, and it is hard to see where a message will go.', { 'content-based-router': 'with fixed rules', 'service-discovery': 'the same idea for calls', 'recipient-list': 'with a list for each message' }],
+    'recipient-list': ['Full control over who gets a message.', 'The list has to be kept up to date.', { 'publish-subscribe-channel': 'receivers decide for themselves', 'scatter-gather': 'collects their answers too', 'routing-slip': 'one after the other instead of all at once' }],
+    splitter: ['Each part takes its own way, and can be handled side by side.', 'Putting the results together again is the harder half.', { aggregator: 'its counterpart', 'composed-message-processor': 'both, with a router in between', 'message-sequence': 'cuts by size' }],
+    aggregator: ['Receivers get one complete result.', 'Has to remember parts, and to decide when it has waited long enough.', { splitter: 'its counterpart', resequencer: 'sorts messages, but doesn’t join them', 'scatter-gather': 'one of its uses' }],
+    resequencer: ['Receivers can rely on the order.', 'One missing message holds up all that follow.', { aggregator: 'joins messages into one', 'message-sequence': 'provides the numbers' }],
+    'composed-message-processor': ['Each part is handled by the right system, and the sender notices nothing.', 'All the difficulties of an aggregator.', { 'scatter-gather': 'the same message for everyone', 'process-manager': 'when steps depend on each other' }],
+    'scatter-gather': ['All answers in the time of the slowest one, or of a limit you set.', 'You have to decide what to do when some don’t answer.', { 'composed-message-processor': 'a different part for each', 'api-composition': 'the same idea with calls', 'recipient-list': 'without collecting answers' }],
+    'routing-slip': ['Each message has its own way, and nobody in the middle has to remember it.', 'The way can’t change later, and steps can’t run side by side.', { 'process-manager': 'decides after each step', 'pipes-and-filters': 'the same steps for all', 'message-history': 'where it has been, not where it goes' }],
+    'process-manager': ['Handles any flow, and knows the state of each one.', 'Can become a bottleneck with all the logic in it.', { 'routing-slip': 'simpler, for steps in a fixed order', saga: 'a process that can be undone', mediator: 'the same role between objects', 'event-bus': 'without anyone in charge' }],
+
+    /* ---------- Integration: transformation ---------- */
+    'message-translator': ['Both systems keep their own format.', 'One translator for each pair of formats.', { 'canonical-data-model': 'two for each system, however many there are', adapter: 'the same idea for a class', 'anticorruption-layer': 'the same idea for a model', normalizer: 'for many formats at once' }],
+    'envelope-wrapper': ['Applications stay free of what the messaging system needs.', 'A little more work on both ends.', { 'content-enricher': 'adds content, not packaging', decorator: 'the same idea for objects', 'message-translator': 'changes the content itself' }],
+    'content-enricher': ['The sender can stay simple, and the receiver gets all it needs.', 'Depends on the other source: if it is slow, so are the messages.', { 'content-filter': 'the opposite', 'claim-check': 'fetches what was stored before', 'api-composition': 'the same idea with calls' }],
+    'content-filter': ['Smaller messages, and nothing leaves that shouldn’t.', 'What is gone can’t be had again later.', { 'content-enricher': 'the opposite', 'claim-check': 'keeps the rest, to fetch later', 'message-filter': 'drops whole messages' }],
+    'claim-check': ['Small messages, and large or private data in one safe place.', 'Everyone needs access to the store, and somebody has to tidy it up.', { 'content-filter': 'without keeping the rest', 'content-enricher': 'what fetches it again', 'message-sequence': 'sends all of it in pieces', 'lazy-load': 'the same idea for objects' }],
+    normalizer: ['The rest of the system sees one format only.', 'A translator for each format, and a way to tell them apart.', { 'canonical-data-model': 'the format it produces', 'message-translator': 'one of its parts', 'content-based-router': 'its other part' }],
+    'canonical-data-model': ['Far fewer translators when there are many applications.', 'Hard to agree on, and it easily becomes large and vague.', { 'message-translator': 'one for each pair, better for a few', 'bounded-context': 'argues against one model for everyone', 'open-host-service': 'a format that one context owns' }],
+
+    /* ---------- Integration: endpoints ---------- */
+    'messaging-gateway': ['Code is easy to test, and the messaging system can be exchanged.', 'Can hide that an answer takes time, or never comes.', { 'channel-adapter': 'when the application can’t be changed', facade: 'the same idea for any subsystem', 'service-activator': 'the other direction' }],
+    'transactional-client': ['No message is lost or sent by mistake when something fails.', 'Slower, and usually can’t include other systems.', { outbox: 'includes your database', 'idempotent-receiver': 'accepts repeats instead', 'unit-of-work': 'the same idea within a database' }],
+    'polling-consumer': ['The receiver decides how much it takes on, and when.', 'Asks in vain, or notices late.', { 'event-driven-consumer': 'is called at once', iterator: 'the same idea for a collection' }],
+    'event-driven-consumer': ['Reacts at once, and doesn’t ask in vain.', 'Can be overwhelmed when many messages arrive together.', { 'polling-consumer': 'takes its time', observer: 'the same idea inside a program', serverless: 'a platform built on it' }],
+    'competing-consumers': ['More consumers, more throughput, and one may fail.', 'Messages are no longer handled in order.', { 'message-dispatcher': 'one consumer that shares work out by rules', 'point-to-point-channel': 'what it needs', 'publish-subscribe-channel': 'everyone gets a copy' }],
+    'message-dispatcher': ['Rules decide who does what, and one connection is enough.', 'All work goes through one part.', { 'competing-consumers': 'simpler, if it doesn’t matter who does it', 'content-based-router': 'sends to other channels' }],
+    'selective-consumer': ['Fewer channels, and each consumer gets its own kind.', 'Messages that fit no one stay where they are.', { 'message-filter': 'before the receiver', 'datatype-channel': 'a channel for each kind', 'content-based-router': 'decides in one place' }],
+    'durable-subscriber': ['Nothing is missed while it is away.', 'Messages pile up if it never comes back.', { 'guaranteed-delivery': 'the same care on the sender’s side', 'publish-subscribe-channel': 'what it listens to' }],
+    'idempotent-receiver': ['Sending again is safe, so others can simply retry.', 'Has to remember what it has seen, and for how long.', { 'transactional-client': 'tries to prevent repeats', outbox: 'a source of repeats', retry: 'relies on it', 'correlation-identifier': 'a number for another purpose' }],
+    'service-activator': ['The same service for direct calls and for messages.', 'The service must cope with calls at any time, in any number.', { 'messaging-gateway': 'the other direction', 'channel-adapter': 'connects a whole application', 'service-layer': 'what it usually calls' }],
+
+    /* ---------- Integration: operations ---------- */
+    'control-bus': ['One place to see and steer everything.', 'Each component has to take part.', { 'service-mesh': 'the same idea for services', 'wire-tap': 'looks at messages, not at components' }],
+    detour: ['Checks can be switched on without a release.', 'More work for the router, and extra steps change the timing.', { 'wire-tap': 'only looks, and changes nothing', 'content-based-router': 'what it is made with', 'control-bus': 'what switches it' }],
+    'wire-tap': ['You see real messages, and the flow isn’t disturbed.', 'Copies can hold private data, and double the traffic.', { detour: 'sends the message itself another way', 'message-store': 'where the copies often go', decorator: 'the same idea for a call' }],
+    'message-history': ['Shows how a message came to be where it is.', 'Messages grow, and loops still have to be noticed.', { 'message-store': 'keeps it in one place', 'correlation-identifier': 'ties messages of a flow together', 'routing-slip': 'the way still to go' }],
+    'message-store': ['Messages can be searched, counted and sent again.', 'Large, and full of data that has to be protected.', { 'wire-tap': 'how messages get there', 'event-sourcing': 'events as the truth, not as a copy', 'message-history': 'in the message itself' }],
+    'smart-proxy': ['Measures a service without changing it or its callers.', 'Has to remember each open request.', { 'wire-tap': 'only sees one direction', proxy: 'the same idea for an object', 'return-address': 'what it replaces' }],
+    'test-message': ['Finds components that run, but give wrong results.', 'Test data must never reach real results.', { 'control-bus': 'says whether a component runs at all', 'wire-tap': 'looks at real messages' }]
+  };
+
+  /* ============================================================
+     THE CATALOGUES
+     ============================================================ */
+  // From the whole company down to classes. Each says at which level it works, where it comes from,
+  // and how it differs from the ones next to it.
   const COLLECTIONS = [
-    { id: 'architecture', label: 'Architecture', groups: ARCHITECTURE },
-    { id: 'design', label: 'Design patterns', tip: 'The 23 of the “Gang of Four”', groups: DESIGN },
-    { id: 'integration', label: 'Integration patterns', tip: 'Enterprise Integration Patterns', groups: INTEGRATION }
+    { id: 'enterprise', label: 'Enterprise views', scope: 'A whole company', groups: ENTERPRISE,
+      about: 'Pictures of what a company does, and of the systems it does it with. They don’t solve a problem by themselves, but show where one is.',
+      source: 'TOGAF and similar frameworks; C4 by Simon Brown' },
+    { id: 'styles', label: 'Architecture styles', scope: 'The shape of a system', groups: STYLES,
+      about: 'How a whole system is put together, and deployed. Choose one first: it decides which of the other patterns you need.',
+      source: 'Various authors, such as Alistair Cockburn (Hexagonal) and Robert C. Martin (Clean)' },
+    { id: 'domain', label: 'Domain-Driven Design', short: 'DDD', scope: 'Models and their limits', groups: DOMAIN,
+      about: 'How to cut a complicated business into models (strategic), and how to build each one (tactical). It says where the borders are, not how to cross them technically.',
+      source: 'Eric Evans, Domain-Driven Design, 2003' },
+    { id: 'services', label: 'Microservices', scope: 'Services of one system', groups: SERVICES,
+      about: 'What you need once a system consists of services with data of their own: to reach them, keep their data in step, and live with failures.',
+      source: 'Chris Richardson, Microservices Patterns, 2018; Michael Nygard, Release It!, 2007' },
+    { id: 'integration', label: 'Enterprise Integration Patterns', short: 'EIP', scope: 'Messages between systems', groups: INTEGRATION,
+      about: 'How separate applications exchange messages, whoever built them. Every messaging product uses these words.',
+      source: 'Gregor Hohpe and Bobby Woolf, Enterprise Integration Patterns, 2003' },
+    { id: 'application', label: 'Enterprise application patterns', short: 'PoEAA', scope: 'Layers of one application', groups: APPLICATION,
+      about: 'How a business application organises its logic, its access to a database and its user interface. Most frameworks are built from these.',
+      source: 'Martin Fowler, Patterns of Enterprise Application Architecture, 2002' },
+    { id: 'design', label: 'Design Patterns', short: 'GoF', scope: 'Classes and objects', groups: DESIGN,
+      about: 'How a few classes work together inside a program. Many patterns of the other catalogues are the same ideas on a larger scale.',
+      source: 'Gamma, Helm, Johnson and Vlissides (the “Gang of Four”), Design Patterns, 1994' },
+    { id: 'cloud', label: 'Cloud availability', scope: 'Sites and regions', groups: CLOUD,
+      about: 'How a system survives the loss of a data centre. They differ in how long an outage lasts, how much data is lost, and what it costs.',
+      source: 'Architecture guides of the large cloud providers' },
+    { id: 'data', label: 'Data architecture', scope: 'Data for analysis', groups: DATA,
+      about: 'How data gets from the systems where it arises to those who analyse it.',
+      source: 'Various authors, such as Ralph Kimball (ETL), Nathan Marz (Lambda) and Jay Kreps (Kappa)' },
+    { id: 'security', label: 'Security', scope: 'Who may do what', groups: SECURITY,
+      about: 'How to find out who is asking, and what they are allowed to do.',
+      source: 'NIST SP 800-207 (Zero Trust), RFC 6749 (OAuth 2.0), OpenID Connect and SAML' }
   ];
   const BY_ID = new Map(COLLECTIONS.flatMap((c) => c.groups.flatMap((g) => g.patterns)).map((p) => [p.id, p]));
+  for (const [key, [gains, costs, see]] of Object.entries(NOTES)) Object.assign(BY_ID.get(key), { gains, costs, see: Object.entries(see) });
 
   /* ============================================================
      WRITING
      ============================================================ */
   // Most class diagrams are easier to read from left to right. These are wide already.
   const UPRIGHT = new Set(['abstract-factory', 'facade', 'visitor']);
-  const HEADERS = { flow: (d) => `flowchart ${d.dir}`, class: (d) => (d.dir === 'TB' ? 'classDiagram' : `classDiagram\n  direction ${d.dir}`), sequence: () => 'sequenceDiagram', c4: (d) => d.header };
+  const HEADERS = { flow: (d) => `flowchart ${d.dir}`, class: (d) => (d.dir === 'TB' ? 'classDiagram' : `classDiagram\n  direction ${d.dir}`), sequence: () => 'sequenceDiagram', state: (d) => `stateDiagram-v2\n  direction ${d.dir}`, c4: (d) => d.header };
 
   // The lines of a diagram's body, indented. Links are left out when `isOutside` says so.
   function write(body, indent, isOutside = () => false) {
@@ -730,7 +1219,7 @@ const PatternLibrary = (() => {
   const elementsIn = (body) => body.flatMap((part) => (part.body ? elementsIn(part.body) : part.element ? [part] : []));
 
   // Writes a pattern. `raw` has what was typed for its parameters, by key, and the direction.
-  //   kind     'flow', 'class', 'sequence' or 'c4'; some patterns have more than one view
+  //   kind     'flow', 'class', 'sequence', 'state' or 'c4'; some patterns have more than one view
   //   dir      its direction, if it has one
   //   needs    the keys of the parameters that matter for it
   //   text     the diagram by itself
@@ -755,8 +1244,8 @@ const PatternLibrary = (() => {
     const there = new Set(elementsIn(body).filter((e) => e.isThere).map((e) => e.element));
     const isNew = elementsIn(body).some((e) => !e.isThere);
     const isFramed = kind === 'flow' && into.frame && isNew;
-    const isOutside = (part) => kind === 'flow' && part.ids.some((n) => there.has(n));
-    const outside = linksIn(body).filter(isOutside).flatMap((part) => part.lines);
+    const isOutside = (part) => part.isOnlyAlone || (kind === 'flow' && part.ids.some((n) => there.has(n)));
+    const outside = linksIn(body).filter((part) => isOutside(part) && !part.isOnlyAlone).flatMap((part) => part.lines);
     const frame = isFramed ? [{ group: { ...titled(pattern.title), key: 'the frame' }, title: pattern.title, body, dir }] : body;
     return { kind, dir, lines: [...write(frame, '', isOutside), ...outside], used: [...used], isNew };
   }

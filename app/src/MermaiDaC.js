@@ -5009,7 +5009,8 @@ flowchart LR
   /* ============================================================
      TEMPLATES & PATTERNS
      ============================================================ */
-  // The window has two pages: the library, as cards under tabs and pills, and the details of one card.
+  // The window has two pages: the library, with its catalogues at the side and their cards under pills,
+  // and the details of one card.
   const tplModal = $('modal-templates');
   const tplGrid = $('tpl-grid');
   const tplSearch = $('tpl-search');
@@ -5024,14 +5025,17 @@ flowchart LR
     flow: { label: 'Flowchart', name: 'a flowchart', types: FLOWS },
     class: { label: 'Class', name: 'a class diagram', types: ['classDiagram'] },
     sequence: { label: 'Sequence', name: 'a sequence diagram', types: ['sequence'] },
+    state: { label: 'State', name: 'a state diagram', types: ['stateDiagram'] },
     c4: { label: 'C4', name: 'a C4 diagram', types: ['c4'] }
   };
 
   // Items: { key, id, title, desc, tag, code }, and `pattern` when it has parameters.
   const LIBRARY = [
-    { id: 'templates', label: 'Diagram types', noun: 'templates', groups: GROUPED_TEMPLATES.map((g) => ({ label: g.label, items: g.templates.map((t) => ({ ...t, key: t.id })) })) },
+    { id: 'templates', label: 'Diagram types', scope: 'Examples to start from', noun: 'templates', source: '',
+      about: 'At least one example for every type of diagram that Mermaid draws, whatever it is about.',
+      groups: GROUPED_TEMPLATES.map((g) => ({ label: g.label, items: g.templates.map((t) => ({ ...t, key: t.id })) })) },
     ...PatternLibrary.COLLECTIONS.map((c) => ({
-      id: c.id, label: c.label, tip: c.tip, noun: 'patterns',
+      ...c, noun: 'patterns',
       groups: c.groups.map((g) => ({
         label: g.label,
         items: g.patterns.map((p) => ({
@@ -5042,6 +5046,7 @@ flowchart LR
       }))
     }))
   ];
+  const homeOf = (item) => LIBRARY.find((tab) => tab.groups.some((g) => g.items.includes(item)));
   const ITEMS = new Map(LIBRARY.flatMap((tab) => tab.groups.flatMap((g) => g.items.map((item) => [item.key, item]))));
   let tplTab = LIBRARY[0];
   let tplFamily = 'all';
@@ -5099,31 +5104,35 @@ flowchart LR
   }
 
   /* ---------- The library ---------- */
-  // The families of a tab with the items that match the filter. A family's name matches all of it,
-  // from the start of a word, so "charts" finds Charts and not Flowcharts.
+  // The families of a catalogue with the items that match the filter. The name of a family or a
+  // catalogue matches all of it, from the start of a word: "charts" finds Charts and not Flowcharts.
   function matchingGroups(tab = tplTab, family = tplFamily) {
     const q = tplSearch.value.trim().toLowerCase();
     return tab.groups
       .filter((g) => family === 'all' || g.label === family)
       .map((g) => {
-        const isFamily = ` ${g.label.toLowerCase()}`.includes(` ${q}`);
+        const isFamily = ` ${g.label} ${tab.label} ${tab.short || ''}`.toLowerCase().includes(` ${q}`);
         return { label: g.label, items: g.items.filter((t) => !q || isFamily || `${t.title} ${t.tag} ${t.desc}`.toLowerCase().includes(q)) };
       })
       .filter((g) => g.items.length);
   }
   const countIn = (groups) => groups.reduce((n, g) => n + g.items.length, 0);
 
-  // The tabs count what matches the filter, so that a search also shows where else there is something.
+  // The catalogues count what matches the filter, so a search also shows where else there is something.
   const tplTabs = $('tpl-tabs');
   const tplPills = $('tpl-pills');
   function renderTemplateTabs() {
     tplTabs.innerHTML = LIBRARY.map((tab) => {
       const n = countIn(matchingGroups(tab, 'all'));
-      return `<button type="button" role="radio" aria-checked="${tab === tplTab}" data-tab="${tab.id}"${tab.tip ? ` data-tip="${esc(tab.tip)}"` : ''}${n ? '' : ' class="is-none"'}>${esc(tab.label)}<span>${n}</span></button>`;
+      const name = `${esc(tab.label)}${tab.short ? ` <small>${tab.short}</small>` : ''}`;
+      return `<button type="button" role="radio" aria-checked="${tab === tplTab}" data-tab="${tab.id}"${n ? '' : ' class="is-none"'}><span><b>${name}</b><i>${esc(tab.scope)}</i></span><span class="tpl-count">${n}</span></button>`;
     }).join('');
   }
-  // The family pills above the grid: All, then one per family, each with its count.
+  // What the catalogue is about, and its families as pills: All, then each one, with its count.
   function renderTemplatePills() {
+    $('tpl-about').textContent = tplTab.about;
+    $('tpl-source').textContent = tplTab.source;
+    tplPills.hidden = tplTab.groups.length < 2;
     const pills = [{ value: 'all', label: 'All', count: countIn(tplTab.groups) }, ...tplTab.groups.map((g) => ({ value: g.label, label: g.label, count: g.items.length }))];
     tplPills.innerHTML = pills.map((p) =>
       `<button type="button" class="tpl-pill" role="radio" aria-checked="${p.value === tplFamily}" data-family="${esc(p.value)}">${esc(p.label)}<span>${p.count}</span></button>`
@@ -5161,7 +5170,7 @@ flowchart LR
     tplGrid.scrollTop = 0;
   }
   tplTabs.addEventListener('click', (e) => {
-    const tab = e.target instanceof Element ? e.target.closest('[data-tab]') : null;
+    const tab = e.target instanceof Element ? e.target.closest('button') : null;
     if (!tab || tab.dataset.tab === tplTab.id) return;
     chooseTab(tab.dataset.tab);
     tplTabs.querySelector('[aria-checked="true"]').focus({ preventScroll: true });
@@ -5194,16 +5203,31 @@ flowchart LR
     for (const el of tplModal.querySelectorAll('[data-page]')) el.hidden = el.dataset.page !== page;
   }
 
+  const trail = [];   // the ones before this, when one led to the other
+
   function showDetail(item) {
     const { pattern } = item;
+    const home = homeOf(item);
+    if (home !== tplTab) { tplTab = home; tplFamily = 'all'; }
     detail = { item, raw: (pattern && typed.get(item.key)) || {}, reuse: true, frame: true };
     if (pattern) typed.set(item.key, detail.raw);
     showPage('detail');
     $('tpl-heading').textContent = item.title;
     $('tpl-intro').textContent = item.desc;
     $('tpl-kind').textContent = item.tag;
-    $('tpl-when').hidden = !pattern;
-    $('tpl-when').lastElementChild.textContent = pattern ? pattern.when : '';
+    $('tpl-from').textContent = [home, home.groups.find((g) => g.items.includes(item))].map((x) => x.label).join(' · ');
+    $('tpl-notes').hidden = $('tpl-see').hidden = !pattern;
+    if (pattern) {
+      $('tpl-when').textContent = pattern.when;
+      $('tpl-gains').textContent = pattern.gains;
+      $('tpl-costs').textContent = pattern.costs;
+      $('tpl-see-list').innerHTML = pattern.see.map(([id, why]) => {
+        const other = ITEMS.get('pattern/' + id);
+        const from = homeOf(other);
+        return `<button type="button" data-see="${other.key}"><b>${esc(other.title)}</b>${from === home ? '' : `<i>${esc(from.short || from.label)}</i>`}<span>${esc(why)}</span></button>`;
+      }).join('');
+    }
+    $('tpl-notes').parentElement.scrollTop = 0;
     $('tpl-new').textContent = pattern ? 'New diagram' : 'Use this template';
     $('tpl-reuse').checked = $('tpl-frame').checked = true;
     renderParams();
@@ -5228,11 +5252,22 @@ flowchart LR
     renderTemplatePills();
     renderTemplateGrid();
     const card = from && tplGrid.querySelector(`[data-tpl="${from}"]`);
-    if (card) { card.scrollIntoView({ block: 'nearest' }); card.focus({ preventScroll: true }); }
+    if (card) { card.scrollIntoView({ block: 'nearest' }); card.focus({ preventScroll: true }); } else tplSearch.focus({ preventScroll: true });
   }
+  // To the one that led here, or else to the library.
+  function goBack() {
+    if (trail.length) showDetail(trail.pop());
+    else showLibrary();
+  }
+  $('tpl-see-list').addEventListener('click', (e) => {
+    const other = e.target instanceof Element ? e.target.closest('[data-see]') : null;
+    if (!other) return;
+    trail.push(detail.item);
+    showDetail(ITEMS.get(other.dataset.see));
+  });
 
   const DIRECTION = { key: 'direction', label: 'Direction', type: 'choice', options: [['LR', 'Left to right'], ['TB', 'Top to bottom']] };
-  const PARAM_HINTS = { list: 'Separate them with commas', sets: 'One area per line, such as “Sales: CRM, Web shop”' };
+  const PARAM_HINTS = { list: 'Separate them with commas', sets: 'One per line, such as “Sales: CRM, Web shop”' };
   function renderParams() {
     const { item: { pattern }, raw } = detail;
     tplForm.innerHTML = (pattern ? [...pattern.params, DIRECTION] : []).map((p) => {
@@ -5370,7 +5405,7 @@ flowchart LR
   }
   $('tpl-new').addEventListener('click', () => useTemplate(detail.item, detail.built.text));
   $('tpl-insert').addEventListener('click', insertPattern);
-  $('tpl-back').addEventListener('click', showLibrary);
+  $('tpl-back').addEventListener('click', goBack);
 
   function closeTemplates() {
     thumbGen++;
@@ -5378,14 +5413,15 @@ flowchart LR
     detail = null;
     closeModal(tplModal);
   }
-  // Opens the library, at a tab or with the details of one item. Without either, at the tab it was on.
+  // Opens the library, at a catalogue or with the details of one item. Without either, where it was.
   function openTemplates({ tab, item } = {}) {
     if (modals.length) return;
     tplSearch.value = '';
     tplFamily = 'all';
-    if (item) tplTab = LIBRARY.find((l) => l.groups.some((g) => g.items.includes(item)));
+    trail.length = 0;
+    if (item) tplTab = homeOf(item);
     else if (tab) tplTab = LIBRARY.find((l) => l.id === tab);
-    openModal(tplModal, null, () => (detail ? showLibrary() : closeTemplates()));
+    openModal(tplModal, null, () => (detail ? goBack() : closeTemplates()));
     showLibrary();
     tplGrid.scrollTop = 0;
     if (item) showDetail(item);
@@ -5460,7 +5496,7 @@ flowchart LR
     { id: 'file.new', group: 'File', title: 'New diagram', keys: 'Alt+N', run: newFile },
     { id: 'file.open', group: 'File', title: 'Open file…', sub: '.mmd, .mermaid, .txt, .md', keys: 'Mod+O', run: openFile },
     { id: 'file.templates', group: 'File', title: 'Browse templates…', sub: 'For every diagram type', run: () => openTemplates({ tab: 'templates' }) },
-    { id: 'file.patterns', group: 'File', title: 'Browse patterns…', sub: 'Architecture, design and integration', run: () => openTemplates({ tab: tplTab.id === 'templates' ? 'architecture' : '' }) },
+    { id: 'file.patterns', group: 'File', title: 'Browse patterns…', sub: 'Styles, DDD, microservices, EIP, GoF and more', run: () => openTemplates({ tab: tplTab.id === 'templates' ? 'styles' : '' }) },
     { id: 'file.start', group: 'File', title: 'Start screen…', sub: 'A template, a file or a new diagram', run: openStart },
     { id: 'file.save', group: 'File', title: 'Save', keys: 'Mod+S', run: saveFile },
     { id: 'file.saveAs', group: 'File', title: 'Save as…', keys: 'Mod+Shift+S', run: saveFileAs },
@@ -5517,7 +5553,7 @@ flowchart LR
 
     ...TEMPLATES.map((t) => ({ id: 'template.' + t.id, group: 'Templates', title: 'Template: ' + t.title, sub: t.tag, run: () => useTemplate(t) })),
     ...LIBRARY.slice(1).flatMap((tab) => tab.groups.flatMap((g) => g.items.map((item) =>
-      ({ id: item.key, group: 'Patterns', title: 'Pattern: ' + item.title, sub: g.label, run: () => openTemplates({ item }) })))),
+      ({ id: item.key, group: 'Patterns', title: 'Pattern: ' + item.title, sub: tab.label, run: () => openTemplates({ item }) })))),
 
     { id: 'help.about', group: 'Help', title: 'About MermaiDaC', sub: 'Licence and source code', run: openAbout }
   ];
