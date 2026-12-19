@@ -1289,7 +1289,7 @@
   /* ============================================================
      EDITING ON THE CANVAS
      ============================================================ */
-  const toolsFor = () => (isOpen('shape-tools') ? ['shape-label', 'shape-rename', 'shape-uses', 'shape-connect', 'shape-delete'].filter(isOpen).map((id) => $(id).textContent) : []);
+  const toolsFor = () => (isOpen('shape-tools') ? ['shape-label', 'shape-rename', 'shape-uses', 'shape-focus', 'shape-connect', 'shape-delete'].filter(isOpen).map((id) => $(id).textContent) : []);
   const formError = () => $('shape-error').textContent;
   // Clicks a shape, then one of its tools.
   async function open(id, button) {
@@ -1531,7 +1531,7 @@
     await type(DESIGN);
     await check('the tools for a shape', () => {
       clickAt(pointOn('n:Core'));
-      equal(toolsFor(), ['Edit label', 'Rename', '7 uses', 'Connect', 'Delete'], 'the tools');
+      equal(toolsFor(), ['Edit label', 'Rename', '7 uses', 'Focus', 'Connect', 'Delete'], 'the tools');
       const [tools, shape, box] = [$('shape-tools'), shapes('n:Core')[0], $('canvas')].map((el) => el.getBoundingClientRect());
       ok(tools.left >= box.left && tools.right <= box.right && tools.top >= box.top && (tools.bottom <= shape.top || tools.top >= shape.bottom), 'they cover the shape or are cut off');
     });
@@ -1687,6 +1687,211 @@
       $('shape-label').click();
       await until(() => toasts().some((t) => /Fix the error first/.test(t)), 'the message');
       equal(isOpen('shape-form'), false, 'the field being open');
+    });
+  });
+
+  /* ============================================================
+     EXPLORING
+     ============================================================ */
+  const rows = () => [...$('outline-list').querySelectorAll('.ol-row')];
+  const rowText = (row) => row.querySelector('b').textContent;
+  const find = (text) => { $('outline-search').value = text; $('outline-search').dispatchEvent(new Event('input', { bubbles: true })); };
+  const views = () => [...$('outline-views').children].map((b) => b.textContent);
+  const viewOf = (name) => document.querySelector(`#outline-views [data-view="${name}"]`).click();
+  // The shapes that focus leaves as they are, apart from links.
+  const inFocus = () => shapeIds().filter((id) => !/>/.test(id) && shapes(id).every((el) => {
+    for (let up = el; up && up.id !== 'output'; up = up.parentElement) if (getComputedStyle(up).opacity < .5) return false;
+    return true;
+  })).sort();
+  const focusOn = async (id) => { clickAt(pointOn(id)); $('shape-focus').click(); await until(() => isOpen('focusbar') && $('shape-focus').textContent === 'Show all', 'the focus'); };
+  const SYSTEM = 'flowchart LR\n  web[Web app] --> api[Order API]\n  api --> auth[Sign-in]\n  api --> db[(Orders)]\n  subgraph ops [Operations]\n    db --> backup[Backup]\n    job[Nightly job] --> backup\n  end\n'
+    + '  report[Reports] --> ops\n  a1 --> a2 --> a3 --> a1\n  old[Old thing]';
+
+  test('Exploring: every template in the outline', still('dark'), async (check) => {
+    await ready();
+    $('btn-outline').click();
+    for (const id of Object.keys(TEMPLATES)) {
+      await check(id, async () => {
+        await openTemplate(id);
+        const list = rows().map((r) => r.dataset.shape);
+        ok(list.length > 2, `it lists ${list.length} things`);
+        equal(list.length, new Set(list).size, 'the number of rows, without repeats');
+        ok(list.every((shape) => shapeIds().includes(shape)), 'a row has no shape');
+        const wrong = [];
+        for (const shape of list.slice(0, 12)) {
+          $('outline-list').querySelector(`[data-shape="${CSS.escape(shape)}"]`).click();
+          const current = $('outline-list').querySelector('[aria-current]');
+          if (glowing().join() !== shape || !selected().trim() || !current || current.dataset.shape !== shape) wrong.push(`${shape} (lights ${glowing().join()}, selects "${selected()}")`);
+        }
+        equal(wrong, [], 'the rows that lead elsewhere');
+        ok(rows().every((r) => rowText(r).trim()), 'a row has no text');
+      });
+    }
+  });
+
+  test('Exploring: the outline', still('light'), async (check) => {
+    await ready();
+    const key = (code, name) => window.dispatchEvent(new KeyboardEvent('keydown', { key: name || code, code, altKey: !name, bubbles: true, cancelable: true }));
+    await check('it opens with a shortcut, ready for a search', async () => {
+      await type(SYSTEM);
+      equal(isOpen('outline'), false, 'the outline being open');
+      key('KeyO');
+      equal([isOpen('outline'), document.activeElement.id, $('btn-outline').getAttribute('aria-pressed')], [true, 'outline-search', 'true'], 'the outline');
+    });
+    await check('it is nested like the diagram', () => {
+      equal(rows().map((r) => `${r.style.getPropertyValue('--depth')} ${rowText(r)}`),
+        ['0 Web app', '0 Order API', '0 Sign-in', '0 Operations', '1 Orders', '1 Backup', '1 Nightly job', '0 Reports', '0 a1', '0 a2', '0 a3', '0 Old thing'], 'the rows');
+      equal(rows()[1].querySelector('.ol-links').textContent, '1 \u203a 2', 'the links of the second');
+    });
+    await check('a search finds labels and names', () => {
+      for (const [text, found] of [['ORD', ['Order API', 'Orders']], ['job', ['Nightly job']], ['db', ['Orders']], ['xyz', []]]) {
+        find(text);
+        equal(rows().map(rowText), found, `what "${text}" finds`);
+      }
+      ok(isOpen('outline-none'), 'nothing says that nothing was found');
+      find('backup');
+      ok(/in Operations/.test(rows()[0].textContent), 'it does not say where it is');
+    });
+    await check('from the keyboard', () => {
+      find('o');
+      press('Enter', $('outline-search'));
+      equal(glowing(), ['n:api'], 'the shape after Enter');
+      press('ArrowDown', $('outline-search'));
+      press('ArrowDown', document.activeElement);
+      equal(document.activeElement, rows()[1], 'the row after two steps down');
+      press('ArrowUp', document.activeElement);
+      press('ArrowUp', document.activeElement);
+      equal(document.activeElement.id, 'outline-search', 'where two steps up lead');
+      press('Escape', $('outline-search'));
+      equal([$('outline-search').value, rows().length], ['', 12], 'the search after Escape');
+    });
+    await check('what is not linked, and what goes in a circle', () => {
+      equal(views(), ['All12', 'Not linked1', 'In a cycle3'], 'the views');
+      find('web');
+      viewOf('loose');
+      equal([rows().map(rowText), $('outline-search').value], [['Old thing'], ''], 'what is not linked');
+      viewOf('cyclic');
+      equal(rows().map(rowText).sort(), ['a1', 'a2', 'a3'], 'what is in a cycle');
+      viewOf('all');
+    });
+    await check('it follows the cursor and the text', async () => {
+      cursorAt('Nightly');
+      equal(rowText($('outline-list').querySelector('[aria-current]')), 'Nightly job', 'the marked row');
+      await type(SYSTEM + ' --> web');
+      equal([rows().length, views()], [12, ['All12', 'In a cycle3']], 'the rows and views after an edit');
+    });
+    await check('two cycles that share an element are found once', async () => {
+      await type('flowchart LR\n  a --> b --> a\n  b --> c --> b\n  c --> d\n  e --> e');
+      viewOf('cyclic');
+      equal(rows().map(rowText).sort(), ['a', 'b', 'c'], 'what is in a cycle');
+      await type('stateDiagram-v2\n  On --> Off\n  Off --> On');
+      ok(!views().some((v) => /cycle/.test(v)), 'states that alternate are reported');
+    });
+    await check('a chain of 1,500 elements', async () => {
+      await type('flowchart LR\n' + Array.from({ length: 1499 }, (_, i) => `  N${i} --> N${i + 1}`).join('\n') + '\n  N1499 --> N0');
+      equal(views(), ['All1500', 'In a cycle1500'], 'the views');
+      find('N1234');
+      rows()[0].click();
+      const [shape, box] = [shapes('n:N1234')[0].getBoundingClientRect(), $('viewport').getBoundingClientRect()];
+      ok(shape.left >= box.left && shape.right <= box.right && shape.top >= box.top && shape.bottom <= box.bottom, 'it is out of view');
+      ok(parseInt($('zoom-label').textContent, 10) >= 75, `it is at ${$('zoom-label').textContent}`);
+    });
+  }, async (check) => {
+    await ready();
+    await check('it is open again after a restart', () => { ok(isOpen('outline'), 'it is closed'); equal(rows().length, 1500, 'the number of rows'); });
+  });
+
+  test('Exploring: on a narrow screen', { saved: {}, before: () => {
+    const matchMedia = window.matchMedia.bind(window);
+    window.matchMedia = (query) => matchMedia(/max-width: 760px|reduced-motion/.test(query) ? 'all' : query);
+  } }, async (check) => {
+    await ready();
+    await check('the outline makes way for what was picked', async () => {
+      await type(SYSTEM);
+      $('btn-outline').click();
+      ok(isOpen('outline'), 'it did not open');
+      rows().find((r) => r.dataset.shape === 'n:job').click();
+      equal([isOpen('outline'), glowing(), selected(), isOpen('shape-tools')], [false, ['n:job'], 'job[Nightly job]', true], 'the outline and the shape');
+    });
+  });
+
+  test('Exploring: focus', still('dark'), async (check) => {
+    await ready();
+    await type(SYSTEM);
+    const name = (ids) => ids.map((id) => id.slice(2)).join(' ');
+    await check('both ways, with the frame around what is left', async () => {
+      await focusOn('n:db');
+      equal(name(inFocus()), 'api backup db web ops', 'what stays');
+      equal([$('focus-name').textContent, $('focus-count').textContent], ['Orders', '4 of 11'], 'the bar');
+    });
+    await check('upstream, downstream and direct', () => {
+      choose('seg-focus', 'up');
+      equal(name(inFocus()), 'api db web ops', 'what leads to it');
+      choose('seg-focus', 'down');
+      equal(name(inFocus()), 'backup db ops', 'what it leads to');
+      choose('seg-focus', 'both');
+      $('focus-direct').click();
+      equal([name(inFocus()), $('focus-direct').getAttribute('aria-pressed')], ['api backup db ops', 'true'], 'its neighbours');
+      $('focus-direct').click();
+    });
+    await check('links fade with their labels', async () => {
+      await type('flowchart LR\n  a -->|one| b\n  c -->|two| d');
+      await focusOn('n:a');
+      const seen = [...drawing().querySelectorAll('.edgeLabel')].filter((el) => squeeze(el.textContent)).map((el) => {
+        for (let up = el; up && up.id !== 'output'; up = up.parentElement) if (getComputedStyle(up).opacity < .5) return `${squeeze(el.textContent)} faded`;
+        return squeeze(el.textContent);
+      });
+      equal([...new Set(seen)].sort(), ['one', 'two faded'], 'the labels');
+    });
+    await check('a group stands for what is in it', async () => {
+      await type(SYSTEM);
+      await focusOn('s:ops');
+      equal(name(inFocus()), 'api backup db job report web ops', 'what stays');
+    });
+    await check('it stays while the text is edited, and ends with its element', async () => {
+      await focusOn('n:db');
+      await type(SYSTEM + '\n  backup --> tape');
+      equal(name(inFocus()), 'api backup db tape web ops', 'what stays');
+      await type(SYSTEM.replace(/db/g, 'data'));
+      equal([isOpen('focusbar'), inFocus().length], [false, 12], 'the bar and the shapes');
+    });
+    await check('moving it to another element, and ending it with Escape', async () => {
+      await type(SYSTEM);
+      await focusOn('n:db');
+      await focusOn('n:a1');
+      equal(name(inFocus()), 'a1 a2 a3', 'what stays');
+      press('Escape');
+      equal([isOpen('shape-tools'), isOpen('focusbar')], [false, true], 'the tools and the bar after Escape');
+      press('Escape');
+      equal([isOpen('focusbar'), inFocus().length], [false, 12], 'the bar and the shapes after another');
+    });
+    await check('not for what has no links', () => {
+      clickAt(pointOn('n:old'));
+      equal(isOpen('shape-focus'), false, 'the tool being there');
+    });
+    await check('exports do not show it', async () => {
+      document.activeElement.blur();
+      const plain = await output(() => command('export.svg'), 'the export');
+      await focusOn('n:db');
+      equal((await output(() => command('export.svg'), 'the export')).text === plain.text, true, 'the SVG being the same');
+    });
+    await check('a path too long to read shows the element and its neighbours', async () => {
+      await type('flowchart LR\n' + Array.from({ length: 120 }, (_, i) => `  N${i} --> N${i + 1}`).join('\n'));
+      $('btn-outline').click();
+      find('N60');
+      rows()[0].click();
+      $('shape-focus').click();
+      await until(() => isOpen('focusbar'), 'the focus');
+      equal($('focus-count').textContent, '121 of 121', 'the count');
+      ok(parseInt($('zoom-label').textContent, 10) >= 40, `it is at ${$('zoom-label').textContent}`);
+    });
+    await check('members stay with their class', async () => {
+      await type('classDiagram\n  class A {\n    +int x\n  }\n  A --> B\n  C --> D\n  class D {\n    +int y\n  }');
+      find('');
+      rows().find((r) => r.dataset.shape === 'n:A').click();
+      $('shape-focus').click();
+      await until(() => isOpen('focusbar'), 'the focus');
+      equal(inFocus(), ['m:A#1', 'n:A', 'n:B'], 'what stays');
     });
   });
 

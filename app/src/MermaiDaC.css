@@ -421,8 +421,9 @@ kbd:empty { display: none; }
 /* ============================================================
    CANVAS
    ============================================================ */
+.canvas-row { position: relative; display: flex; flex: 1; min-height: 0; }
 .canvas {
-  position: relative; flex: 1; min-height: 0; overflow: hidden;
+  position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; container: canvas / inline-size;
   --gs: 22px; --gx: 0px; --gy: 0px;
   background-color: var(--cv-bg);
   background-size: var(--gs) var(--gs);
@@ -506,12 +507,47 @@ kbd:empty { display: none; }
 .zoombar .zoom-label { min-width: 50px; }
 .zoombar .sep { width: 1px; height: 14px; margin: 0 3px; background: var(--cv-chip-line); }
 
+/* ---------- Outline ---------- */
+.icon-btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+.outline { display: flex; flex-direction: column; flex: 0 0 248px; min-width: 0; min-height: 0; border-right: 1px solid var(--line); background: var(--bg-1); }
+.outline .field { width: auto; margin: 8px 8px 6px; flex: none; }
+.ol-views { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px 6px; }
+.ol-views button { display: inline-flex; gap: 5px; height: 22px; padding: 0 8px; align-items: center; border-radius: 99px; font-size: 11.5px; font-weight: 500; color: var(--fg-1); background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--line); }
+.ol-views button span { color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.ol-views button:hover { color: var(--fg-0); background: var(--hover); }
+.ol-views button[aria-checked="true"] { background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent-line); }
+.ol-views button[aria-checked="true"] span { color: inherit; }
+.ol-list { flex: 1; min-height: 0; margin: 0; padding: 0 6px 10px; overflow: auto; list-style: none; }
+.ol-list li { content-visibility: auto; contain-intrinsic-size: auto 28px; }
+.ol-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; padding: 3px 7px 3px calc(8px + var(--depth) * 14px); border-radius: 6px; text-align: left; color: var(--fg-1); font-size: 12.5px; }
+.ol-row:hover { background: var(--hover); color: var(--fg-0); }
+.ol-row:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent-line); background: var(--hover); }
+.ol-row[aria-current] { background: var(--accent-soft); color: var(--fg-0); box-shadow: inset 2px 0 0 var(--accent); }
+.ol-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ol-text b { font-weight: 500; }
+.ol-row.is-box b { font-weight: 650; color: var(--fg-0); }
+.ol-text small { margin-left: 6px; font-size: 11px; color: var(--fg-3); }
+.ol-links { flex: none; font-size: 11px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.ol-none { padding: 14px; font-size: 12.5px; color: var(--fg-2); text-align: center; }
+
+/* ---------- Focus ---------- */
+.focusbar {
+  position: absolute; left: 12px; bottom: 12px; z-index: 4; display: flex; align-items: center; gap: 6px;
+  max-width: calc(100% - 190px); padding: 3px 4px 3px 12px; border-radius: 10px; background: var(--bg-2);
+  box-shadow: inset 0 0 0 1px var(--accent-line), 0 8px 24px -12px rgba(0, 0, 0, .5); font-size: 12px; color: var(--fg-1);
+}
+.focusbar > span { flex: none; color: var(--fg-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.focusbar > b { flex: 0 1 auto; min-width: 40px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--fg-0); }
+.focus-direct { height: 26px; padding: 0 9px; border-radius: 7px; font-size: 12px; font-weight: 500; color: var(--fg-2); }
+.focus-direct:hover { color: var(--fg-0); background: var(--hover); }
+.focus-direct[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+
 /* ---------- Tools for the clicked shape ---------- */
 .shape-tools, .shape-form {
   position: absolute; z-index: 5; border-radius: 10px; background: var(--bg-2);
   box-shadow: inset 0 0 0 1px var(--line), 0 10px 28px -12px rgba(0, 0, 0, .6);
 }
-.shape-tools { display: flex; gap: 1px; padding: 3px; }
+.shape-tools { display: flex; flex-wrap: wrap; gap: 1px; max-width: calc(100% - 16px); padding: 3px; }
 .shape-tools button {
   height: 26px; padding: 0 9px; border-radius: 7px; white-space: nowrap;
   color: var(--fg-1); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums;
@@ -822,6 +858,17 @@ kbd:empty { display: none; }
   #st-doc { display: none; }   /* the dot beside the file name says the same */
   .notice { flex-wrap: wrap; justify-content: flex-end; }
   .notice p { flex-basis: calc(100% - 24px); }
+  .outline { position: absolute; z-index: 6; top: 0; bottom: 0; left: 0; width: min(248px, 82%); box-shadow: 12px 0 30px -14px rgba(0, 0, 0, .6); }
+}
+@container canvas (max-width: 700px) {
+  .focusbar { right: 12px; bottom: 54px; max-width: none; justify-content: flex-end; }
+  .focusbar > span { margin-right: auto; }
+}
+@container canvas (max-width: 440px) {   /* in two rows: what it is about, then the choices */
+  .focusbar { flex-wrap: wrap; justify-content: flex-start; padding: 4px 4px 5px 10px; }
+  .focusbar > b { max-width: 55%; }
+  .focusbar .seg { order: 1; margin-left: -5px; }
+  .focusbar .focus-direct { order: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }

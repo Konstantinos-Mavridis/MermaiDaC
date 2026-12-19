@@ -888,6 +888,7 @@ flowchart LR
     wrap: false,
     pngScale: 2,
     exportBg: 'solid',
+    outline: false,      // the list of what is in the diagram is open
     showStart: true,     // the start screen opens with the editor
     returning: false     // there was a draft saved in this browser
   };
@@ -935,6 +936,7 @@ flowchart LR
     if ([1, 2, 3, 4].includes(s.pngScale)) state.pngScale = s.pngScale;
     if (s.exportBg === 'solid' || s.exportBg === 'transparent') state.exportBg = s.exportBg;
     if (typeof s.showStart === 'boolean') state.showStart = s.showStart;
+    state.outline = s.outline === true;
   }
 
   // Where the draft stands: 'pending' (about to be saved), 'saved', 'failed' (no room for it)
@@ -967,6 +969,7 @@ flowchart LR
         wordWrap: state.wrap,
         pngScale: state.pngScale,
         exportBg: state.exportBg,
+        outline: state.outline,
         showStart: state.showStart
       }));
       draft = 'saved';
@@ -1912,6 +1915,8 @@ flowchart LR
       const id = shapeAtCursor();
       if (id) showSource(id, false);
     }
+    if (focus) applyFocus();
+    if (state.outline) fillOutline();
   }
 
   // Mermaid renders anyway when it ignores or replaces part of a diagram, and says so in
@@ -2594,6 +2599,7 @@ flowchart LR
     if (id === glowing && !redrawn) return;
     glowing = id;
     for (const g of glows) g.cancel();
+    markOutline();
     glows = id ? drawnAs(id).map((el) => el.animate({ filter: [GLOW, GLOW] }, { duration: 0, fill: 'both' })) : [];
   }
 
@@ -2686,18 +2692,7 @@ flowchart LR
     setGlow(id);
     if (!id) { toast('The text at the cursor has no shape of its own', 'info'); return; }
     if (view.auto) return;   // all of the diagram is in view
-    const rects = drawnAs(id).map((el) => el.getBoundingClientRect());
-    const [left, top] = [Math.min(...rects.map((r) => r.left)), Math.min(...rects.map((r) => r.top))];
-    const [right, bottom] = [Math.max(...rects.map((r) => r.right)), Math.max(...rects.map((r) => r.bottom))];
-    const box = viewportEl.getBoundingClientRect();
-    if (left >= box.left && right <= box.right && top >= box.top && bottom <= box.bottom) return;
-    const k = Math.min(1, (box.width - 80) / (right - left), (box.height - 80) / (bottom - top));
-    const z = clamp(view.z * k, ZOOM_MIN, ZOOM_MAX);
-    const scale = z / view.z;
-    // The middle of the shape, from the corner of the diagram, at the new zoom.
-    const x = ((left + right) / 2 - box.left - view.x) * scale;
-    const y = ((top + bottom) / 2 - box.top - view.y) * scale;
-    setView(box.width / 2 - x, box.height / 2 - y, z, true);
+    showArea(drawnAs(id), false);
   }
 
   /* ============================================================
@@ -3209,12 +3204,15 @@ flowchart LR
     $('shape-connect').hidden = !canConnect;
     $('shape-delete').hidden = !canDelete;
     $('shape-delete').textContent = isGroup ? 'Ungroup' : 'Delete';
+    const isFocusable = canFocus(id);
+    $('shape-focus').hidden = !isFocusable;
+    $('shape-focus').textContent = focus && focus.id === id ? 'Show all' : 'Focus';
     $('shape-label').hidden = !label;
     $('shape-label').textContent = label && !label.at ? 'Add label' : 'Edit label';
     $('shape-rename').hidden = !uses.length;
     $('shape-uses').hidden = uses.length < 2;
     $('shape-uses').textContent = `${uses.length} uses`;
-    toolsEl.hidden = !!editing || !(label || uses.length || canConnect || canDelete);
+    toolsEl.hidden = !!editing || !(label || uses.length || canConnect || canDelete || isFocusable);
     placeTools();
   }
 
@@ -3361,6 +3359,317 @@ flowchart LR
   // Going elsewhere keeps what was typed, if it can be used. When only the window loses focus, the
   // field stays the active one.
   fieldEl.addEventListener('blur', () => { if (document.activeElement !== fieldEl) commitForm(); });
+
+  /* ============================================================
+     EXPLORING — the outline, and focus on what depends on what
+     ============================================================ */
+  const outlineEl = $('outline');
+  const outlineList = $('outline-list');
+  const outlineSearch = $('outline-search');
+  const focusBar = $('focusbar');
+  const BOXES = new Set(['Subgraph', 'Flow', 'Composite', 'Namespace', 'Boundary', 'Group', 'Box']);
+  // In these, a cycle is worth a look. In the others, going back is nothing special.
+  const ACYCLIC = [...FLOWS, 'classDiagram', 'c4', 'architecture', 'requirement'];
+  let graph = null;      // of the diagram on the canvas; made when first needed
+  let focus = null;      // { id, dir: 'both', 'up' or 'down', direct, wasFitted }
+  let faded = [];        // animations that hold still, like the glow
+  let outlineView = 'all';
+
+  // The elements of a diagram, what contains them, and the links between them.
+  function diagramGraph() {
+    if (!diagramLinks()) return null;
+    if (graph && graph.shown === shown) return graph;
+    const { src, parsed, type } = shown;
+    const named = new Set((parsed.symbols || []).map((s) => s.name));
+    const lastPart = (id) => id.slice(id.lastIndexOf('/') + 1).replace(/^\w+:/, '');
+    const nodes = new Map();
+    const byName = new Map();
+    for (const [id, places] of links.places) {
+      if (isLink(id) || !places.length || places.every((p) => p.node && ['Member', 'Attribute'].includes(p.node.type))) continue;
+      const path = id.slice(id.indexOf(':') + 1);
+      const name = lastPart(id);
+      const box = places.find((p) => p.node && BOXES.has(p.node.type));
+      const ordered = [declarationOf(id), ...places].filter((p) => p && p.node);
+      let label = '';
+      for (const p of ordered) {
+        const at = labelIn(p.node, src);
+        const text = at && src.slice(at.start, at.end);
+        if (text && text !== name) { label = text; break; }
+      }
+      const node = { id, name, label: label || name, start: places[0].start, places, box: box && box.node, isNamed: named.has(path) || named.has(name), isHidden: /^\[\*\]/.test(name), parent: null, children: [], out: [], in: [] };
+      nodes.set(id, node);
+      for (const key of [path, name]) if (!byName.has(key)) byName.set(key, node);
+    }
+    for (const id of links.places.keys()) {
+      const m = isLink(id) && /^\w+:(.+?)-?>(.+?)(?:#\d+)?$/.exec(id);
+      const [from, to] = m ? [byName.get(m[1]), byName.get(m[2])] : [];
+      if (!from || !to) continue;
+      from.out.push({ id, to });
+      to.in.push({ id, to: from });
+    }
+    const boxes = [...nodes.values()].filter((n) => n.box);
+    for (const n of nodes.values()) {
+      let size = Infinity;
+      for (const b of boxes) {
+        const { start, end } = b.box.range;
+        if (b === n || end - start >= size || !n.places.some((p) => p.node && p.start > start && p.end <= end)) continue;
+        n.parent = b;
+        size = end - start;
+      }
+      const group = type === 'architecture' && /\sin\s+(\S+)\s*$/.exec(src.slice(n.places[0].start, n.places[0].end));
+      if (group && byName.has(group[1])) n.parent = byName.get(group[1]);
+    }
+    const all = [...nodes.values()].sort((a, b) => a.start - b.start);
+    for (const n of all) if (n.parent) n.parent.children.push(n);
+    // Titles, notes and the like are listed only where nothing has a name.
+    const listed = all.filter((n) => !n.isHidden && (n.isNamed || n.box || !all.some((m) => m.isNamed)));
+    const hasLinks = all.some((n) => n.out.length);
+    const isLinked = (n) => n.out.length || n.in.length || (n.parent && isLinked(n.parent));
+    return (graph = {
+      shown, nodes, listed,
+      loose: hasLinks ? listed.filter((n) => n.isNamed && !n.box && !isLinked(n)) : [],
+      cyclic: ACYCLIC.includes(type) ? cyclesOf(all) : []
+    });
+  }
+
+  // The elements that lead back to themselves through others, one cycle after the other (Tarjan's
+  // algorithm, without recursion: a chain can be thousands long).
+  function cyclesOf(nodes) {
+    const seen = new Map();   // element: { index, low }
+    const stack = [];
+    const onStack = new Set();
+    const found = [];
+    for (const first of nodes) {
+      if (seen.has(first)) continue;
+      const path = [{ node: first, next: 0 }];
+      while (path.length) {
+        const step = path[path.length - 1];
+        const { node } = step;
+        if (!seen.has(node)) { seen.set(node, { index: seen.size, low: seen.size }); stack.push(node); onStack.add(node); }
+        const own = seen.get(node);
+        if (step.next < node.out.length) {
+          const { to } = node.out[step.next++];
+          if (!seen.has(to)) path.push({ node: to, next: 0 });
+          else if (onStack.has(to)) own.low = Math.min(own.low, seen.get(to).index);
+          continue;
+        }
+        path.pop();
+        if (path.length) { const up = seen.get(path[path.length - 1].node); up.low = Math.min(up.low, own.low); }
+        if (own.low !== own.index) continue;
+        const group = stack.splice(stack.indexOf(node));
+        for (const n of group) onStack.delete(n);
+        if (group.length > 1) found.push(...group);
+      }
+    }
+    return found;
+  }
+
+  const inside = (n) => [n, ...n.children.flatMap(inside)];
+
+  // What an element leads to and what leads to it: { nodes, links }, as ids.
+  function reach(id, dir, direct) {
+    const start = inside(graph.nodes.get(id));
+    const found = { nodes: new Set(start.map((n) => n.id)), links: new Set() };
+    for (const way of dir === 'both' ? ['in', 'out'] : [dir === 'up' ? 'in' : 'out']) {
+      const visited = new Set(start);
+      let edge = start;
+      while (edge.length) {
+        const next = [];
+        for (const n of edge) {
+          for (const link of n[way]) {
+            found.links.add(link.id);
+            if (visited.has(link.to)) continue;
+            visited.add(link.to);
+            next.push(link.to);
+            for (const m of inside(link.to)) found.nodes.add(m.id);
+          }
+        }
+        edge = direct ? [] : next;
+      }
+    }
+    return found;
+  }
+  const canFocus = (id) => { const g = diagramGraph(); const n = g && g.nodes.get(id); return !!n && inside(n).some((m) => m.out.length || m.in.length); };
+
+  function setFocus(next) {
+    const started = next && !focus;
+    const fit = !next && focus && focus.wasFitted;
+    focus = next && { ...next, wasFitted: started ? view.auto : focus.wasFitted };
+    const kept = applyFocus();
+    if (fit) fitView({ cap: view.cap });
+    else if (kept) {
+      // When the whole path is too long to read, its nearest part is shown.
+      const near = reach(focus.id, focus.dir, true).nodes;
+      const choices = [kept, kept.filter((el) => near.has(el.dataset.ast)), drawnAs(focus.id)];
+      showArea(choices.find((parts) => zoomFor(parts) >= .4) || choices[2], false);
+    }
+    if (picked) pick(picked);
+  }
+
+  // Fades all but what the focus is about. Returns the elements of the drawing that stay.
+  function applyFocus() {
+    for (const f of faded) f.cancel();
+    faded = [];
+    const g = focus && diagramGraph();
+    if (!g || !canFocus(focus.id)) { focus = null; focusBar.hidden = true; return null; }
+    const { nodes, links: lines } = reach(focus.id, focus.dir, focus.direct);
+    const keep = new Set([...nodes, ...lines]);
+    for (const id of nodes) for (let n = g.nodes.get(id).parent; n; n = n.parent) keep.add(n.id);   // the frames around them
+    const kept = [];
+    const isFaded = new Set();
+    for (const el of outEl.querySelectorAll('[data-ast], [data-id]')) {
+      const id = el.dataset.ast || links.twins.get(el.dataset.id);
+      if (!id) continue;
+      if (keep.has(id)) { if (nodes.has(id)) kept.push(el); continue; }
+      let up = el.parentElement;
+      let hasOwner = false;
+      while (up && up !== outEl && !isFaded.has(up)) { hasOwner = hasOwner || !!up.dataset.ast; up = up.parentElement; }
+      if (up !== outEl) continue;   // in something that is faded already
+      if (hasOwner && !g.nodes.has(id) && !isLink(id)) continue;   // a part, such as a member of a class
+      if ([...el.querySelectorAll('[data-ast]')].some((e) => keep.has(e.dataset.ast))) continue;
+      isFaded.add(el);
+      faded.push(el.animate({ opacity: [.13, .13] }, { duration: 0, fill: 'both' }));
+    }
+    const count = (set) => g.listed.filter((n) => !n.box && set.has(n.id)).length;
+    $('focus-name').textContent = g.nodes.get(focus.id).label;
+    $('focus-count').textContent = `${count(nodes)} of ${g.listed.filter((n) => !n.box).length}`;
+    $('focus-direct').setAttribute('aria-pressed', String(!!focus.direct));
+    focusBar.hidden = false;
+    syncSegs();
+    return kept;
+  }
+
+  async function toggleFocus(given) {
+    if (!(await isDrawnAsWritten())) { toast('Fix the error first: the links are read from the diagram', 'error'); return; }
+    const id = given || picked || shapeAtCursor();
+    if (focus && (!id || focus.id === id)) { setFocus(null); return; }
+    if (!id || !canFocus(id)) { toast(id ? 'Nothing is linked to this shape' : 'The text at the cursor has no shape of its own', 'info'); return; }
+    if (state.layout === 'code') setLayout('split');
+    setGlow(id);
+    setFocus({ dir: 'both', direct: false, ...focus, id });
+  }
+
+  // The zoom at which parts of the drawing fill the canvas.
+  function zoomFor(parts) {
+    const rects = parts.map((el) => el.getBoundingClientRect()).filter((r) => r.width || r.height);
+    const w = Math.max(...rects.map((r) => r.right)) - Math.min(...rects.map((r) => r.left));
+    const h = Math.max(...rects.map((r) => r.bottom)) - Math.min(...rects.map((r) => r.top));
+    return rects.length ? view.z * Math.min((viewportEl.clientWidth - 80) / w, (viewportEl.clientHeight - 110) / h) : 0;
+  }
+
+  // Moves and zooms the canvas so that parts of the drawing can be seen, and read when `isToRead`.
+  function showArea(parts, isToRead) {
+    const rects = parts.map((el) => el.getBoundingClientRect()).filter((r) => r.width || r.height);
+    const box = viewportEl.getBoundingClientRect();
+    if (!rects.length || !box.width) return;
+    const [left, top] = [Math.min(...rects.map((r) => r.left)), Math.min(...rects.map((r) => r.top))];
+    const [right, bottom] = [Math.max(...rects.map((r) => r.right)), Math.max(...rects.map((r) => r.bottom))];
+    const isInView = left >= box.left && right <= box.right && top >= box.top && bottom <= box.bottom;
+    const readable = .75;
+    if (isInView && view.z >= readable) return;
+    const wanted = Math.min(zoomFor(parts), isToRead || view.z < readable ? 1 : view.z);
+    const z = clamp(isInView ? Math.max(wanted, view.z) : wanted, ZOOM_MIN, ZOOM_MAX);
+    const scale = z / view.z;
+    // The middle of the area, from the corner of the diagram, at the new zoom.
+    const x = ((left + right) / 2 - box.left - view.x) * scale;
+    const y = ((top + bottom) / 2 - box.top - view.y) * scale;
+    view.auto = false;
+    setView(box.width / 2 - x, box.height / 2 - y, z, true);
+  }
+
+  /* ---------- The outline ---------- */
+  function toggleOutline() {
+    state.outline = !state.outline;
+    if (state.outline && state.layout === 'code') setLayout('split');
+    syncOutline();
+    persist();
+    if (state.outline) outlineSearch.focus({ preventScroll: true });
+  }
+
+  function syncOutline() {
+    outlineEl.hidden = !state.outline;
+    $('btn-outline').setAttribute('aria-pressed', String(state.outline));
+    if (state.outline) fillOutline();
+  }
+
+  function fillOutline() {
+    const g = diagramGraph();
+    const views = [['all', 'All', g ? g.listed : []], ['loose', 'Not linked', g ? g.loose : []], ['cyclic', 'In a cycle', g ? g.cyclic : []]]
+      .filter(([value, , list]) => value === 'all' || list.length);
+    if (!views.some(([value]) => value === outlineView)) outlineView = 'all';
+    $('outline-views').hidden = views.length < 2;
+    $('outline-views').innerHTML = views.map(([value, label, list]) =>
+      `<button type="button" role="radio" aria-checked="${value === outlineView}" data-view="${value}">${label}<span>${list.length}</span></button>`).join('');
+    const words = outlineSearch.value.trim().toLowerCase();
+    const list = views.find(([value]) => value === outlineView)[2].filter((n) => !words || n.label.toLowerCase().includes(words) || n.name.toLowerCase().includes(words));
+    // As nested as the diagram; a selection of it is flat, and says where each element is.
+    const isTree = outlineView === 'all' && !words;
+    const rows = [];
+    const add = (n, depth) => {
+      rows.push({ n, depth });
+      if (isTree) for (const c of n.children) if (list.includes(c)) add(c, depth + 1);
+    };
+    const all = new Set(list);
+    for (const n of list) if (!isTree || !n.parent || !all.has(n.parent)) add(n, 0);
+    const links = (n) => (n.in.length || n.out.length ? `<span class="ol-links" data-tip="${n.in.length} lead${n.in.length === 1 ? 's' : ''} here, ${n.out.length} on from here">${n.in.length} › ${n.out.length}</span>` : '');
+    outlineList.innerHTML = rows.map(({ n, depth }) => {
+      const more = isTree ? (n.label !== n.name ? n.name : '') : [n.label !== n.name ? n.name : '', n.parent ? `in ${n.parent.label}` : ''].filter(Boolean).join(' · ');
+      return `<li><button type="button" class="ol-row${n.box ? ' is-box' : ''}" data-shape="${esc(n.id)}" style="--depth:${depth}">`
+        + `<span class="ol-text"><b>${esc(n.label)}</b>${more ? `<small>${esc(more)}</small>` : ''}</span>${links(n)}</button></li>`;
+    }).join('');
+    const none = $('outline-none');
+    none.hidden = rows.length > 0;
+    none.textContent = words ? 'Nothing matches' : 'This diagram has nothing to list';
+    markOutline();
+  }
+
+  // The row of the shape that glows.
+  function markOutline() {
+    if (!state.outline) return;
+    const old = outlineList.querySelector('[aria-current]');
+    if (old) old.removeAttribute('aria-current');
+    const row = glowing && outlineList.querySelector(`[data-shape="${CSS.escape(glowing)}"]`);
+    if (!row) return;
+    row.setAttribute('aria-current', 'true');
+    if (!outlineList.contains(document.activeElement)) row.scrollIntoView({ block: 'nearest' });
+  }
+
+  outlineList.addEventListener('click', (e) => {
+    const row = e.target instanceof Element ? e.target.closest('[data-shape]') : null;
+    if (!row || !diagramLinks() || !links.places.has(row.dataset.shape)) return;
+    // On a narrow screen it covers the diagram.
+    if (stacked.matches) toggleOutline();
+    showSource(row.dataset.shape, false);
+    showArea(drawnAs(row.dataset.shape), true);
+  });
+  outlineEl.addEventListener('keydown', (e) => {
+    const rows = [...outlineList.querySelectorAll('.ol-row')];
+    const at = rows.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const next = at + (e.key === 'ArrowDown' ? 1 : -1);
+      if (next < 0) outlineSearch.focus(); else if (rows[next]) rows[next].focus();
+    } else if (e.key === 'Enter' && document.activeElement === outlineSearch) {
+      e.preventDefault();
+      if (rows[0]) rows[0].click();
+    } else if (e.key === 'Escape' && document.activeElement === outlineSearch && outlineSearch.value) {
+      e.stopPropagation();
+      outlineSearch.value = '';
+      fillOutline();
+    }
+  });
+  outlineSearch.addEventListener('input', fillOutline);
+  $('outline-views').addEventListener('click', (e) => {
+    const b = e.target instanceof Element ? e.target.closest('[data-view]') : null;
+    if (!b) return;
+    outlineView = b.dataset.view;
+    outlineSearch.value = '';
+    fillOutline();
+  });
+  $('btn-outline').addEventListener('click', toggleOutline);
+  $('shape-focus').addEventListener('click', () => toggleFocus());
+  $('focus-end').addEventListener('click', () => setFocus(null));
+  $('focus-direct').addEventListener('click', () => setFocus({ ...focus, direct: !focus.direct }));
 
   /* ============================================================
      WORKSPACE LAYOUT & RESIZER
@@ -3582,6 +3891,7 @@ flowchart LR
     state.downloadedText = null;
     unlinkRows();
     setGlow('');
+    if (focus) setFocus(null);
     hasDiagram = false;
     view.auto = true;
     view.cap = 1;
@@ -4493,6 +4803,8 @@ flowchart LR
     })),
     { id: 'view.fit', group: 'View', title: 'Zoom to fit', keys: 'Alt+0', run: () => fitView({ cap: 4 }) },
     { id: 'view.reveal', group: 'View', title: 'Show in the diagram', sub: 'The shape at the cursor', keys: 'Alt+Enter', run: showInDiagram },
+    { id: 'view.outline', group: 'View', title: 'Outline', sub: 'Find anything in the diagram', keys: 'Alt+O', run: toggleOutline, active: () => state.outline },
+    { id: 'view.focus', group: 'View', title: 'Focus on an element', sub: 'What it leads to, and what leads to it', keys: 'Alt+I', run: () => toggleFocus(), active: () => !!focus },
     { id: 'view.actual', group: 'View', title: 'Zoom to 100%', run: zoomActual },
     { id: 'view.zoomIn', group: 'View', title: 'Zoom in', run: () => zoomBy(1.25) },
     { id: 'view.zoomOut', group: 'View', title: 'Zoom out', run: () => zoomBy(0.8) },
@@ -4705,6 +5017,8 @@ flowchart LR
   });
 
   buildSeg($('seg-layout'), LAYOUTS, () => state.layout, setLayout);
+  buildSeg($('seg-focus'), [{ value: 'up', label: 'Upstream', tip: 'What leads to it' }, { value: 'both', label: 'Both' }, { value: 'down', label: 'Downstream', tip: 'What it leads to' }],
+    () => (focus ? focus.dir : 'both'), (dir) => setFocus({ ...focus, dir }));
   buildSeg($('seg-look'), LOOKS, () => state.look, setLook);
   buildSeg($('seg-engine'), LAYOUT_ENGINES, () => state.engine, setEngine);
   buildSeg($('seg-grid'), GRIDS, () => state.grid, setGrid);
@@ -4737,6 +5051,8 @@ flowchart LR
     KeyR: () => editShape('name'),
     KeyL: () => editShape('label'),
     KeyU: nextUse,
+    KeyO: toggleOutline,
+    KeyI: () => toggleFocus(),
     KeyC: () => editShape('connect'),
     Delete: () => deleteShape(),
     KeyN: newFile,
@@ -4751,6 +5067,7 @@ flowchart LR
       if (pop) { closePopover(true); return; }
       const top = modals[modals.length - 1];
       if (top && top.dismiss) top.dismiss();
+      else if (!top && !picked && focus) setFocus(null);
       else if (!top) unlinkRows();
       return;
     }
@@ -4805,5 +5122,6 @@ flowchart LR
   startMermaid();
 
   code.focus({ preventScroll: true });
+  syncOutline();
   if (state.showStart) openStart();
 })();
