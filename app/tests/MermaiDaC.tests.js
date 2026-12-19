@@ -1289,7 +1289,7 @@
   /* ============================================================
      EDITING ON THE CANVAS
      ============================================================ */
-  const toolsFor = () => (isOpen('shape-tools') ? ['shape-label', 'shape-rename', 'shape-uses'].filter(isOpen).map((id) => $(id).textContent) : []);
+  const toolsFor = () => (isOpen('shape-tools') ? ['shape-label', 'shape-rename', 'shape-uses', 'shape-connect', 'shape-delete'].filter(isOpen).map((id) => $(id).textContent) : []);
   const formError = () => $('shape-error').textContent;
   // Clicks a shape, then one of its tools.
   async function open(id, button) {
@@ -1363,14 +1363,175 @@
     }
   });
 
+  // Uses a tool that changes the text, and waits for the drawing. Returns the refusal, if there is one.
+  async function change(act) {
+    const before = source();
+    clearToasts();
+    $('live').dataset.state = 'awaited';
+    await act();
+    const refusal = () => [...document.querySelectorAll('#toasts .toast.error')].map((t) => t.textContent).join(' / ');
+    await until(() => source() !== before || refusal(), 'the change');
+    if (source() === before) { $('live').dataset.state = 'ok'; return refusal(); }
+    await until(isSettled, 'the render');
+    return '';
+  }
+  // The shapes that a drawing has, with their text, wherever they are.
+  const inventory = () => shapeIds().map((id) => `${id.replace(/#\d+$/, '')} ${squeeze(shapes(id).map((el) => el.textContent).join(''))}`).sort();
+
+  // Which templates let elements be connected and deleted.
+  const CHANGEABLE = {
+    ...Object.fromEntries(['flowchart', 'icons-math', 'layout-elk', 'layout-grid', 'sketch', 'swimlane', 'agentflow', 'sequence', 'state', 'usecase', 'class', 'er', 'c4', 'architecture']
+      .map((id) => [id, 'connect delete'])),
+    'requirement': 'delete', 'mindmap': 'connect', 'layout-tidy': 'connect'
+  };
+  test('Editing: structure of every template', still('dark'), async (check) => {
+    await ready();
+    for (const id of Object.keys(TEMPLATES)) {
+      await check(id, async () => {
+        await openTemplate(id);
+        const original = source();
+        const before = inventory();
+        const can = { connect: [], delete: [] };
+        for (const shape of shapeIds()) {
+          const point = pointOn(shape);
+          if (!point) continue;
+          clickAt(point);
+          for (const what of ['connect', 'delete']) if (isOpen('shape-tools') && isOpen('shape-' + what)) can[what].push(shape);
+        }
+        const problems = [];
+        for (const shape of can.delete) {
+          clickAt(pointOn(shape));
+          const refusal = await change(() => $('shape-delete').click());
+          if (refusal) { problems.push(`delete ${shape}: ${refusal}`); continue; }
+          if (liveState() !== 'ok') problems.push(`delete ${shape}: ${panel()}`);
+          const left = new Set(inventory());
+          const lost = before.filter((s) => !left.has(s));
+          if (!lost.some((s) => s.startsWith(shape.replace(/#\d+$/, '') + ' '))) problems.push(`delete ${shape}: it is still there`);
+          await undo();
+          if (source() !== original) { problems.push(`delete ${shape}: undo left a difference`); await type(original); }
+        }
+        for (const shape of can.connect.slice(0, 4)) {
+          await open(shape, 'shape-connect');
+          const answer = await fill('Zz9 thing');
+          if (answer) { problems.push(`connect ${shape}: ${answer}`); press('Escape', $('shape-field')); continue; }
+          if (liveState() !== 'ok') problems.push(`connect ${shape}: ${panel()}`);
+          const now = inventory();
+          if (before.some((s) => !now.includes(s)) || !now.some((s) => /Zz9thing/.test(s))) problems.push(`connect ${shape}: something else changed`);
+          await undo();
+          if (source() !== original) { problems.push(`connect ${shape}: undo left a difference`); await type(original); }
+        }
+        equal(problems, [], 'the list of problems');
+        equal(`${can.connect.length ? 'connect' : ''} ${can.delete.length ? 'delete' : ''}`.trim(), CHANGEABLE[id] || '', 'what can be changed');
+      });
+    }
+  });
+
   const DESIGN = 'flowchart LR\n  %% Core is the heart\n  Api --> Core[Core service]\n  Core -->|reads| Db[(Core db)]\n  Api & Core --> Log\n'
     + '  subgraph S [Runtime]\n    Core\n  end\n  S --> Out\n  style Core fill:#f96\n  class Core hot\n  classDef hot stroke:red\n  click Core "https://example.com"';
+  // Links 0 to 6: A-B, A-C, B-D, C-D, E-B, B-F and S-Z.
+  const TANGLE = 'flowchart LR\n  A[One] --> B[Two] & C -->|x| D\n  B:::hot\n  E --> B\n  subgraph S [Group]\n    B --> F\n  end\n  S --> Z\n  style B fill:#f96\n  style C fill:#f96\n'
+    + '  class A,B hot\n  classDef hot stroke:red\n  click B "https://example.com"\n  linkStyle 1,2 stroke:blue';
+  test('Editing: deleting', still('dark'), async (check) => {
+    await ready();
+    const remove = async (id, from) => {
+      if (source() !== from) await type(from);
+      clickAt(pointOn(id));
+      return change(() => $('shape-delete').click());
+    };
+    const CASES = {
+      'an element, out of chains, groups and lists': ['n:B', TANGLE, 'flowchart LR\n  A[One] --> C -->|x| D\n  E\n  subgraph S [Group]\n    F\n  end\n  S --> Z\n  style C fill:#f96\n'
+        + '  class A hot\n  classDef hot stroke:red\n  linkStyle 0 stroke:blue'],
+      'a link in a chain, and the other links keep their styles': ['e:A>C', TANGLE, TANGLE.replace('A[One] --> B[Two] & C -->|x| D', 'A[One] --> B[Two] -->|x| D\n  C -->|x| D').replace('linkStyle 1,2', 'linkStyle 1')],
+      'a group, but not what is in it': ['s:S', TANGLE, TANGLE.replace('  subgraph S [Group]\n', '').replace('  end\n', '').replace('S --> Z', 'Z')],
+      'the middle of a chain': ['n:B', 'flowchart LR\n  A --> B --> C --> D', 'flowchart LR\n  A\n  C --> D'],
+      'a link with a name': ['e:A>B', 'flowchart LR\n  A e1@--> B\n  B --> C\n  e1@{ animate: true }', 'flowchart LR\n  A\n  B --> C'],
+      'a class with its members and notes': ['n:B', 'classDiagram\n  A <|-- B\n  B : +go()\n  note for B "n"\n  C --> D', 'classDiagram\n  class A\n  C --> D'],
+      'a participant, out of a note for two': ['p:B', 'sequenceDiagram\n  autonumber\n  participant B as Bob\n  A->>B: hi\n  Note over A,B: n\n  A->>C: yo', 'sequenceDiagram\n  autonumber\n  Note over A: n\n  A->>C: yo'],
+      'a state with its start': ['n:B', 'stateDiagram-v2\n  [*] --> B\n  B --> C : go\n  class B,C hot\n  classDef hot fill:red', 'stateDiagram-v2\n  C\n  class C hot\n  classDef hot fill:red'],
+      'an entity': ['n:B', 'erDiagram\n  A ||--o{ B : has\n  B {\n    int id\n  }', 'erDiagram\n  A'],
+      'a C4 element with its relations': ['element:b', 'C4Container\n  Person(a, "A")\n  Container(b, "B")\n  Container(c, "C")\n  Rel(a, b, "Uses")\n  Rel(a, c, "Uses")', 'C4Container\n  Person(a, "A")\n  Container(c, "C")\n  Rel(a, c, "Uses")']
+    };
+    for (const [what, [id, from, to]] of Object.entries(CASES)) {
+      await check(what, async () => {
+        equal(await remove(id, from), '', 'the refusal');
+        equal(source(), to, 'the text');
+        expectLive();
+        await undo();
+        equal(source(), from, 'the text after undo');
+      });
+    }
+    await check('the message says what went', async () => {
+      await remove('n:B', TANGLE);
+      ok(toasts().some((t) => /Deleted .B. and 4 links/.test(t)), `the messages are ${toasts()}`);
+      equal(isOpen('shape-tools'), false, 'the tools being open');
+    });
+    await check('it is not offered where it would take more with it', async () => {
+      await type('stateDiagram-v2\n  state G {\n    A --> B\n  }');
+      clickAt(pointOn('s:G'));
+      equal(isOpen('shape-tools') && isOpen('shape-delete'), false, 'the tool being there');
+    });
+    await check('from the keyboard, at the cursor', async () => {
+      await type(TANGLE);
+      cursorAt('Z\n');
+      equal(await change(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', code: 'Delete', altKey: true, bubbles: true, cancelable: true }))), '', 'the refusal');
+      equal(source(), TANGLE.replace('  S --> Z\n', ''), 'the text');
+    });
+  });
+
+  test('Editing: connecting', still('light'), async (check) => {
+    await ready();
+    const connect = async (id, text, from) => {
+      if (source() !== from) await type(from);
+      await open(id, 'shape-connect');
+      return fill(text);
+    };
+    const TWO = 'flowchart LR\n  A --> B\n  C --> D\n  linkStyle 1 stroke:red';
+    const CASES = {
+      'a new element, named after its label': ['n:Core', 'Payment service', DESIGN, DESIGN.replace('Core[Core service]\n', 'Core[Core service]\n  Core --> PaymentService[Payment service]\n')],
+      'in the group its neighbour is in': ['n:B', 'New', 'flowchart LR\n  A\n  subgraph S\n    B\n  end\n  A --> S', 'flowchart LR\n  A\n  subgraph S\n    B\n    B --> New\n  end\n  A --> S'],
+      'the styles of later links follow them': ['n:A', 'New (1)', TWO, 'flowchart LR\n  A --> B\n  A --> New1["New (1)"]\n  C --> D\n  linkStyle 2 stroke:red'],
+      'an element by its name': ['n:A', 'D', TWO, 'flowchart LR\n  A --> B\n  A --> D\n  C --> D\n  linkStyle 2 stroke:red'],
+      'an element by its label': ['n:Log', 'Core service', DESIGN, DESIGN.replace('Core --> Log\n', 'Core --> Log\n  Log --> Core\n')],
+      'small names among small names': ['n:api', 'Payment service', 'flowchart LR\n  api --> db', 'flowchart LR\n  api --> db\n  api --> paymentService[Payment service]'],
+      'a word of the language as a label': ['n:A', 'End', 'flowchart LR\n  A --> B', 'flowchart LR\n  A --> B\n  A --> End2[End]'],
+      'from a group': ['s:S', 'Log', 'flowchart LR\n  subgraph S\n    A\n  end', 'flowchart LR\n  subgraph S\n    A\n  end\n  S --> Log'],
+      'a class': ['n:Order', 'Line item', 'classDiagram\n  class Order {\n    +int id\n  }', 'classDiagram\n  class Order {\n    +int id\n  }\n  Order --> LineItem\n  class LineItem["Line item"]'],
+      'an entity among capitals': ['n:ORDER', 'Line item', 'erDiagram\n  ORDER {\n    int id\n  }', null],
+      'a participant, after what is there': ['p:A', 'Mail server', 'sequenceDiagram\n  A->>B: hi\n  B-->>A: yo', 'sequenceDiagram\n  A->>B: hi\n  B-->>A: yo\n  participant MailServer as Mail server\n  A->>MailServer: Message'],
+      'a C4 element in its boundary': ['element:api', 'Mail', 'C4Container\n  System_Boundary(s, "S") {\n    Container(api, "API")\n  }\n  Person(p, "P")\n  Rel(p, api, "Uses")',
+        'C4Container\n  System_Boundary(s, "S") {\n    Container(api, "API")\n    Container(mail, "Mail")\n  }\n  Person(p, "P")\n  Rel(p, api, "Uses")\n  Rel(api, mail, "Uses")'],
+      'a topic of a mindmap': ['n:Build', 'Review', 'mindmap\n  root((Plan))\n    Build\n    Launch', 'mindmap\n  root((Plan))\n    Build\n      Review\n    Launch']
+    };
+    for (const [what, [id, text, from, to]] of Object.entries(CASES)) {
+      await check(what, async () => {
+        equal(await connect(id, text, from), '', 'the answer');
+        if (to) equal(source(), to, 'the text');
+        else ok(/ORDER \|\|--o\{ LINE_ITEM/.test(source()), `the text is ${source()}`);
+        expectLive();
+        await undo();
+        equal(source(), from, 'the text after undo');
+      });
+    }
+    await check('the new element is picked, to go on from there', async () => {
+      equal(await connect('n:api', 'Cache', 'flowchart LR\n  api --> db'), '', 'the answer');
+      equal([glowing(), isOpen('shape-connect')], [['n:cache'], true], 'the shape');
+      $('shape-connect').click();
+      equal(await fill('Disk'), '', 'the answer');
+      equal(source(), 'flowchart LR\n  api --> db\n  api --> cache[Cache]\n  cache --> disk[Disk]', 'the text');
+    });
+    await check('not to itself', async () => {
+      ok(/the element itself/.test(await connect('n:api', 'api', 'flowchart LR\n  api --> db')), 'there is no message');
+      press('Escape', $('shape-field'));
+      equal(source(), 'flowchart LR\n  api --> db', 'the text');
+    });
+  });
+
   test('Editing: names', still('dark'), async (check) => {
     await ready();
     await type(DESIGN);
     await check('the tools for a shape', () => {
       clickAt(pointOn('n:Core'));
-      equal(toolsFor(), ['Edit label', 'Rename', '7 uses'], 'the tools');
+      equal(toolsFor(), ['Edit label', 'Rename', '7 uses', 'Connect', 'Delete'], 'the tools');
       const [tools, shape, box] = [$('shape-tools'), shapes('n:Core')[0], $('canvas')].map((el) => el.getBoundingClientRect());
       ok(tools.left >= box.left && tools.right <= box.right && tools.top >= box.top && (tools.bottom <= shape.top || tools.top >= shape.bottom), 'they cover the shape or are cut off');
     });

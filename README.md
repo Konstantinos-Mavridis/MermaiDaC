@@ -43,7 +43,7 @@ You need a current desktop browser. Each release is tested in Microsoft Edge. In
 
 - Live preview, syntax highlighting, and errors that take you to the exact text they are about
 - Click a shape, a link or a row in the diagram to select the text that declares it. The other way round, the shape at the cursor glows on the canvas.
-- Edit on the canvas: double-click a shape or a link to change its label, or rename an element everywhere it's mentioned. Each edit is a change to the text that one undo takes back, and it's only made if nothing else in the diagram would change.
+- Edit on the canvas: double-click a shape or a link to change its label, rename an element everywhere it's mentioned, connect it to a new or existing element, or delete it with its links. Each edit is a change to the text that one undo takes back, and it's only made if nothing else in the diagram would change.
 - Paste a fenced `mermaid` block from Markdown and only the diagram goes in. If a paste or a Markdown file has several, you choose one.
 - A typo check for names: it points out when `WrokerA` may have been meant as `WorkerA`, which Mermaid would draw as a separate node. It never changes your text, and you can turn it off.
 - 40 templates: at least one for every Mermaid 13 diagram type, and examples of the ELK, Grid and Tidy tree layouts and the hand-drawn look, grouped by family with a pill for each to filter by
@@ -85,6 +85,7 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | Zoom to fit | <kbd>Alt</kbd>+<kbd>0</kbd> |
 | Bring the shape at the cursor into view | <kbd>Alt</kbd>+<kbd>Enter</kbd> |
 | Edit its label, rename it, go to its next use | <kbd>Alt</kbd>+<kbd>L</kbd>, <kbd>Alt</kbd>+<kbd>R</kbd>, <kbd>Alt</kbd>+<kbd>U</kbd> |
+| Connect it, delete it | <kbd>Alt</kbd>+<kbd>C</kbd>, <kbd>Alt</kbd>+<kbd>Delete</kbd> |
 
 ## Mermaid 13
 
@@ -117,7 +118,7 @@ This creates `app\dist\MermaiDaC.html`. The first build downloads Mermaid and th
 | `app\build-MermaiDaC.bat C:\path\page.html` | Builds it to another file |
 | `app\build-MermaiDaC.bat -FetchOnly` | Only downloads and checks Mermaid and the icon packs |
 | `app\check-MermaiDaC.bat` | A quick offline check that the built page draws a diagram, one that needs ELK, the hand-drawn look, maths and icons, and points out a mistyped name (needs Microsoft Edge) |
-| `app\test-MermaiDaC.bat` | Runs all the regression tests on the built page, in about a minute (needs Microsoft Edge) |
+| `app\test-MermaiDaC.bat` | Runs all the regression tests on the built page, in a few minutes (needs Microsoft Edge) |
 | `app\test-MermaiDaC.bat export` | Runs only the tests with a word in their name |
 | `MermaiDaC.bat` | Serves the project folder and opens the source version of the editor |
 

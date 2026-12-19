@@ -1907,6 +1907,11 @@ flowchart LR
     else applyView();
     followCursor(true);
     if (picked) pick(diagramLinks() && links.places.has(picked) ? picked : '');
+    if (pickNext) {
+      pickNext = false;
+      const id = shapeAtCursor();
+      if (id) showSource(id, false);
+    }
   }
 
   // Mermaid renders anyway when it ignores or replaces part of a diagram, and says so in
@@ -2704,7 +2709,8 @@ flowchart LR
   const formEl = $('shape-form');
   const fieldEl = $('shape-field');
   let picked = '';      // the clicked shape, which the tools are for
-  let editing = null;   // { id, mode: 'name' or 'label', at } while its text is being edited
+  let editing = null;   // { id, mode: 'name', 'label' or 'connect', was } while its field is open
+  let pickNext = false; // the next drawing has a new shape, at the cursor
 
   // Names that are part of the language: the start and end of states, and Cynefin's five domains.
   const isFixedName = (s) => s.name === '[*]' || s.kind === 'domain';
@@ -2759,7 +2765,7 @@ flowchart LR
   // Where a label goes when there is none yet. The first way that Mermaid reads as meant is used.
   function labelSpots(node, type) {
     const after = node.nameRange && node.nameRange.end;
-    if (['flowchart-v2', 'swimlane', 'agentflow'].includes(type)) {
+    if (FLOWS.includes(type)) {
       if (node.type === 'Node') return [[after, (t) => `[${t}]`], [after, (t) => `["${t}"]`]];
       if (node.type === 'Edge' && node.linkRange) {
         const at = node.linkRange.start + shown.src.slice(node.linkRange.start, node.linkRange.end).trimEnd().length;
@@ -2772,22 +2778,30 @@ flowchart LR
     return [];
   }
 
-  // What can be done with a shape: { uses, label: { node, at }, spots }.
+  // What can be done with a shape: { uses, label: { node, at }, spots, canConnect, canDelete, isGroup }.
   function abilities(id) {
     const uses = usesOf(id);
     const found = ((diagramLinks() && links.places.get(id)) || []).filter((p) => p.node);
     const declaration = declarationOf(id);
     const ordered = [declaration, ...found].filter((p) => p && p.node);
+    const { type } = shown;
+    const box = isContainer(id);
+    const isGroup = box && FLOWS.includes(type) && found.some((p) => p.node.type === 'Subgraph');
+    const more = {
+      isGroup,
+      canConnect: !isLink(id) && !!connectWays(type) && (type === 'mindmap' || (uses.length > 0 && (!box || isGroup || (type === 'stateDiagram' && box)))),
+      canDelete: DELETABLE.includes(type) && (isLink(id) ? found.length > 0 : uses.length > 0 && (!box || isGroup))
+    };
     for (const p of ordered) {
       const at = labelIn(p.node, shown.src);
       // A label that is the name itself is renamed.
-      if (at && !uses.some((u) => at.start >= u.start && at.end <= u.end)) return { uses, label: { node: p.node, at }, spots: [] };
+      if (at && !uses.some((u) => at.start >= u.start && at.end <= u.end)) return { uses, label: { node: p.node, at }, spots: [], ...more };
     }
     for (const p of ordered) {
       const spots = labelSpots(p.node, shown.type);
-      if (spots.length) return { uses, label: { node: p.node, at: null }, spots };
+      if (spots.length) return { uses, label: { node: p.node, at: null }, spots, ...more };
     }
-    return { uses, label: null, spots: [] };
+    return { uses, label: null, spots: [], ...more };
   }
 
   // What a diagram is made of, apart from its words: its pieces in order, and which of them, and of
@@ -2849,6 +2863,338 @@ flowchart LR
     return edits ? { edits } : { error: 'This text can’t be written here' };
   }
 
+  /* ---------- Adding and deleting ---------- */
+  const FLOWS = ['flowchart-v2', 'swimlane', 'agentflow'];
+  // Pieces of the syntax tree that hold statements of their own.
+  const CONTAINERS = new Set(['Document', 'Subgraph', 'Flow', 'Composite', 'Namespace', 'Box', 'Fragment', 'Section', 'Boundary']);
+  const DELETABLE = [...FLOWS, 'sequence', 'classDiagram', 'stateDiagram', 'er', 'c4', 'architecture', 'requirement', 'usecase'];
+  const isContainer = (id) => ((links.places.get(id) || []).some((p) => p.node && (CONTAINERS.has(p.node.type) || p.node.type === 'Group')));
+
+  // The statements of a diagram in order, each with the container it is in.
+  function statementsOf(ast) {
+    const found = [];
+    const seen = new Set();
+    const visit = (value, parent) => {
+      if (!value || typeof value !== 'object' || seen.has(value)) return;
+      seen.add(value);
+      const isPiece = typeof value.id === 'string' && value.range;
+      if (isPiece && !CONTAINERS.has(value.type) && value !== ast) { found.push({ node: value, parent, start: value.range.start, end: value.range.end }); return; }
+      for (const v of Object.values(value)) visit(v, isPiece ? value : parent);
+    };
+    visit(ast, ast);
+    return found.sort((a, b) => a.start - b.start);
+  }
+
+  // What a drawing shows: each shape's text and classes, wherever it is placed.
+  function drawnShapes(root) {
+    const shapes = new Map();
+    const twins = new Map();
+    const parts = [...root.querySelectorAll('[data-ast], [data-id]')];
+    for (const el of parts) if (el.dataset.ast && el.dataset.id && !twins.has(el.dataset.id)) twins.set(el.dataset.id, el.dataset.ast);
+    for (const el of parts) {
+      const id = el.dataset.ast || (el.parentElement && el.parentElement.closest('[data-ast]') ? '' : twins.get(el.dataset.id));
+      if (!id) continue;
+      const shape = shapes.get(id) || { id, text: '', look: '' };
+      // The numbers of messages follow their order.
+      const numbers = [...el.querySelectorAll('[class*="equenceNumber"], [class*="equence-number"]')].map((n) => n.textContent).join('');
+      const words = el.textContent;
+      shape.text += (numbers && words.endsWith(numbers) ? words.slice(0, -numbers.length) : words.startsWith(numbers) ? words.slice(numbers.length) : words).replace(/\s+/g, '');
+      if (el.dataset.ast) shape.look += ' ' + (el.getAttribute('class') || '').replace(/\d+/g, '');
+      shapes.set(id, shape);
+    }
+    return [...shapes.values()];
+  }
+  // Second and later ones of a kind are numbered, so their ids can change.
+  const plainId = (id) => id.replace(/#\d+$/, '').replace(/^(\w+):\d+$/, '$1');
+
+  // Draws a changed copy of the source, and tells which shapes went and which came. Null if it can't.
+  async function tryDrawing(text) {
+    const id = 'ms-try';
+    let svg;
+    try {
+      svg = await enqueue(async () => {
+        applyConfig();
+        try { return (await mermaid.render(id, text)).svg; } finally { cleanupRenderNodes(id); }
+      });
+    } catch (_) { return null; }
+    const copy = document.createElement('template');
+    copy.innerHTML = svg;
+    const key = (s) => [plainId(s.id), s.text, s.look].join('\n');
+    const left = new Map();
+    for (const s of drawnShapes(copy.content)) left.set(key(s), [...(left.get(key(s)) || []), s]);
+    const lost = drawnShapes(outEl).filter((s) => { const same = left.get(key(s)); return !(same && same.pop()); });
+    return { lost, gained: [...left.values()].flat() };
+  }
+
+  const lineBounds = (src, at) => { const start = src.lastIndexOf('\n', at - 1) + 1; const end = src.indexOf('\n', at); return [start, end === -1 ? src.length : end]; };
+  const indentAt = (src, at) => /^[ \t]*/.exec(src.slice(lineBounds(src, at)[0]))[0];
+
+  // Takes out a statement: with its line when it has one to itself.
+  function cut(src, start, end) {
+    const [lineStart] = lineBounds(src, start);
+    // The word before the name of an actor isn't reported as part of it.
+    if (shown.type === 'usecase') start -= (/(?:actor|usecase)[ \t]+$/.exec(src.slice(lineStart, start)) || [''])[0].length;
+    const [, lineEnd] = lineBounds(src, end);
+    if (!src.slice(lineStart, start).trim() && /^[ \t]*;?[ \t]*$/.test(src.slice(end, lineEnd))) {
+      return lineEnd < src.length ? { start: lineStart, end: lineEnd + 1, text: '' } : { start: Math.max(0, lineStart - 1), end: lineEnd, text: '' };
+    }
+    return { start, end: end + /^[ \t]*;?[ \t]*/.exec(src.slice(end))[0].length, text: '' };
+  }
+
+  // `linkStyle 2` counts links, so it has to follow when links come or go. `renumber` gives a link's
+  // new number, or -1 when it is gone.
+  function linkStyleEdits(statements, renumber) {
+    const src = shown.src;
+    const edits = [];
+    for (const { node, start, end } of statements) {
+      const m = node.type === 'LinkStyle' && /^(linkStyle\s+)(\d[\d,\s]*?)(?=\s+\D)/.exec(src.slice(start, end));
+      if (!m) continue;
+      const now = m[2].split(',').map((n) => renumber(Number(n))).filter((n) => n >= 0).join(',');
+      if (!now) edits.push(cut(src, start, end));
+      else if (now !== m[2]) edits.push({ start: start + m[1].length, end: start + m[1].length + m[2].length, text: now });
+    }
+    return edits;
+  }
+  const flowEdges = () => (FLOWS.includes(shown.type) && shown.parsed.model && shown.parsed.model.edges) || [];
+
+  // A chain such as A --> B & C --> D, written again without some of its elements or links.
+  function chainWithout(statement, statements, names, goneLinks) {
+    const src = shown.src;
+    const pieces = syntaxNodes(statement.node).sort((a, b) => a.range.start - b.range.start || a.range.end - b.range.end);
+    const mentions = new Map();   // the fullest mention of each element in this chain
+    const places = new Map();     // and where the first one is, to keep the order
+    for (const n of pieces) {
+      if (n.type !== 'Node' || names.has(n.name)) continue;
+      const text = src.slice(n.range.start, n.range.end);
+      if (!places.has(n.name)) places.set(n.name, n.range.start);
+      if (!mentions.has(n.name) || text.length > mentions.get(n.name).length) mentions.set(n.name, text);
+    }
+    const written = new Set();
+    const say = (name) => { const text = written.has(name) ? name : mentions.get(name) || name; written.add(name); return text; };
+    const lines = [];
+    let last = null;
+    for (const n of pieces) {
+      if (n.type !== 'Edge' || goneLinks.has(n.id) || names.has(n.from) || names.has(n.to)) continue;
+      const link = src.slice(n.linkRange.start, n.linkRange.end).trim();
+      if (last !== n.from || !lines.length) lines.push({ at: places.get(n.from), text: say(n.from) });
+      lines[lines.length - 1].text += ` ${link} ${say(n.to)}`;
+      last = n.to;
+    }
+    for (const [name, text] of mentions) {
+      if (written.has(name)) continue;
+      const isElsewhere = syntaxNodes(shown.parsed.ast).some((n) => n.type === 'Subgraph' && n.name === name) || statements.some((s) => s !== statement && s.node.type === 'Chain' && syntaxNodes(s.node).some((n) => n.type === 'Node' && n.name === name));
+      // Being mentioned in a group is what puts an element in it.
+      if (text !== name || !isElsewhere || statement.parent.type !== 'Document') lines.push({ at: places.get(name), text });
+    }
+    return lines.length
+      ? { start: statement.start, end: statement.end, text: lines.sort((a, b) => a.at - b.at).map((l) => l.text).join('\n' + indentAt(src, statement.start)) }
+      : cut(src, statement.start, statement.end);
+  }
+
+  // How to write an element that is mentioned nowhere else.
+  const DECLARE = { classDiagram: (n) => `class ${n}`, sequence: (n) => `participant ${n}`, stateDiagram: (n) => n, er: (n) => n, usecase: (n) => n };
+
+  // The edits that delete a shape, with the links that go with it. Null if there is no way to.
+  function deletion(id) {
+    const src = shown.src;
+    const { parsed, type } = shown;
+    const statements = statementsOf(parsed.ast);
+    const [own] = isLink(id) ? [] : usesOf(id);
+    if (!own && !isLink(id)) return null;
+    const names = new Set(own ? [own.name] : []);
+    const group = own && (links.places.get(id) || []).map((p) => p.node).find((n) => n && n.type === 'Subgraph');
+    const symbols = (parsed.symbols || []).filter((s) => s.range);
+    const uses = (s, some) => symbols.filter((u) => some.has(u.name) && u.range.start >= s.start && u.range.end <= s.end);
+    const isFlow = FLOWS.includes(type);
+
+    const goneLinks = new Set(isLink(id) ? [id] : []);
+    for (const [other, places] of links.places) {
+      if (!own || !isLink(other)) continue;
+      if (places.some((p) => p.node && (isFlow ? names.has(p.node.from) || names.has(p.node.to) : uses(p, names).length))) goneLinks.add(other);
+    }
+    // A link can have a name too, as in A e1@--> B, with statements about it.
+    for (const e of flowEdges()) if (goneLinks.has(e.ast) && e.isUserDefinedId) names.add(e.id);
+
+    const edits = [];
+    const short = [];   // the same, but only taking "& B" out of a chain
+    const removed = [];
+    for (const s of statements) {
+      const mentions = uses(s, names);
+      if (group && s.parent === group && s.node.type === 'Direction') { edits.push(cut(src, s.start, s.end)); continue; }
+      if (isFlow && s.node.type === 'Chain') {
+        const hasGone = syntaxNodes(s.node).some((n) => goneLinks.has(n.id));
+        if (!mentions.length && !hasGone) continue;
+        const edit = chainWithout(s, statements, names, goneLinks);
+        const node = mentions.length === 1 && syntaxNodes(s.node).find((n) => n.type === 'Node' && names.has(n.name));
+        const [before, after] = node ? [/[ \t]*&[ \t]*$/.exec(src.slice(s.start, node.range.start)), /^[ \t]*&[ \t]*/.exec(src.slice(node.range.end, s.end))] : [];
+        short.push(after ? { start: node.range.start, end: node.range.end + after[0].length, text: '' }
+          : before ? { start: node.range.start - before[0].length, end: node.range.end, text: '' } : edit);
+        edits.push(edit);
+        continue;
+      }
+      if (own ? !mentions.length : s.node.id !== id) continue;
+      // Out of a list, as in `class A,B hot`, only the name goes.
+      const inList = !isLink(s.node.id) && !s.node.macro && mentions.length === 1 && mentions[0].range;
+      const [before, after] = inList ? [/[ \t]*,[ \t]*$/.exec(src.slice(s.start, inList.start)), /^[ \t]*,[ \t]*/.exec(src.slice(inList.end, s.end))] : [];
+      if (after) edits.push({ start: inList.start, end: inList.end + after[0].length, text: '' });
+      else if (before) edits.push({ start: inList.start - before[0].length, end: inList.end, text: '' });
+      else { removed.push(s); edits.push(cut(src, s.start, s.end)); }
+    }
+    if (group) {
+      const [top, bottom] = [lineBounds(src, group.range.start), lineBounds(src, group.range.end - 1)];
+      if (top[0] === bottom[0] || src.slice(...bottom).trim() !== 'end') return null;
+      edits.push(cut(src, group.range.start, top[1]), cut(src, ...bottom));
+    }
+    if (!edits.length) return null;
+
+    // Elements that only the deleted statements mentioned stay, so they need a statement of their own.
+    if (DECLARE[type] && removed.length) {
+      const kinds = NAMED_NODES[type][0];
+      const isInRemoved = (u) => removed.some((s) => u.range.start >= s.start && u.range.end <= s.end);
+      // A style or a web link doesn't make the element it is for.
+      const isAside = (u) => statements.some((s) => Array.isArray(s.node.refs) && u.range.start >= s.start && u.range.end <= s.end);
+      const elements = symbols.filter((u) => kinds.includes(u.kind) && !names.has(u.name) && !isFixedName(u) && !isAside(u));
+      const alone = [...new Set(elements.filter(isInRemoved).map((u) => u.name))].filter((n) => !elements.some((u) => u.name === n && !isInRemoved(u)));
+      if (alone.length) {
+        const first = edits.find((e) => e.text === '' && e.start <= removed[0].start && e.end >= removed[0].end);
+        Object.assign(first, { start: removed[0].start, end: removed[0].end, text: alone.map(DECLARE[type]).join('\n' + indentAt(src, removed[0].start)) });
+      }
+    }
+    const numbers = new Map();
+    flowEdges().forEach((e, i) => { if (!goneLinks.has(e.ast)) numbers.set(i, numbers.size); });
+    const styles = goneLinks.size ? linkStyleEdits(statements, (n) => numbers.get(n) ?? -1) : [];
+    const inOrder = (list) => {
+      const sorted = [...list, ...styles].map((e) => ({ ...e })).sort((a, b) => a.start - b.start);
+      // Without a line end of its own, the last line takes the one before it, which can be gone already.
+      const [prev, last] = sorted.slice(-2);
+      if (last && !prev.text && !last.text && last.start === prev.end - 1 && last.end === src.length) {
+        last.start = prev.end;
+        prev.start = Math.max(0, prev.start - 1);
+        const earlier = sorted[sorted.length - 3];
+        if (earlier && earlier.end > prev.start) prev.start = earlier.end;
+      }
+      return sorted;
+    };
+    const ways = [inOrder(edits)];
+    if (isFlow && short.length) ways.unshift(inOrder([...edits.filter((e) => !statements.some((s) => s.node.type === 'Chain' && e.start <= s.start && e.end >= s.end)), ...short]));
+    return { ways: ways.filter((w) => w.every((e, i) => !i || e.start >= w[i - 1].end)), goneLinks, isGroup: !!group };
+  }
+
+  async function deleteShape(given) {
+    if (!(await isDrawnAsWritten())) { toast('Fix the error first: shapes are edited through their text', 'error'); return; }
+    const id = given || picked || shapeAtCursor();
+    if (!id || !abilities(id).canDelete) { toast(id ? 'This shape can’t be deleted here' : 'The text at the cursor has no shape of its own', 'info'); return; }
+    const src = shown.src;
+    const [own] = usesOf(id);
+    const plan = deletion(id);
+    // Its members and the notes about it go with an element, and so does a start or end it alone had.
+    const goesToo = (s) => /\[\*\](?:start|end)$/.test(s.id) || (links.places.get(s.id) || []).some((p) => p.node && ['Member', 'Attribute', 'Note'].includes(p.node.type));
+    for (const edits of plan ? plan.ways : []) {
+      const change = await tryDrawing(withEdits(src, edits));
+      if (!change || change.gained.length) continue;
+      const lostLinks = change.lost.filter((s) => isLink(s.id));
+      const others = change.lost.filter((s) => !isLink(s.id) && plainId(s.id) !== plainId(id) && !goesToo(s));
+      const isGone = isLink(id) || change.lost.some((s) => s.id === id);
+      if (!isGone || others.length || lostLinks.length !== plan.goneLinks.size) continue;
+      if (code.value !== src) { toast('The text has changed. Try again.', 'error'); return; }
+      unlinkRows();
+      applyEdits(src, edits, { start: edits[0].start, end: edits[0].start });
+      const n = plan.goneLinks.size;
+      const withLinks = n ? ` and ${n} link${n === 1 ? '' : 's'}` : '';
+      toast(isLink(id) ? 'Deleted the link' : `${plan.isGroup ? 'Removed the group' : 'Deleted'} “${own.name}”${withLinks}`);
+      return;
+    }
+    toast('This can’t be deleted without changing something else. Edit the text instead.', 'error');
+  }
+
+  // A name for a new element, made from its label in the way the other names are written.
+  function nameFor(label) {
+    const { symbols = [] } = shown.parsed;
+    const taken = new Set(symbols.map((s) => s.name));
+    const others = symbols.filter((s) => (!NAMED_NODES[shown.type] || NAMED_NODES[shown.type][0].includes(s.kind)) && !isFixedName(s)).map((s) => s.name);
+    const words = (label.match(/[\p{L}\p{N}]+/gu) || ['New']).slice(0, 4);
+    const isLoud = others.length && others.every((n) => n.length > 1 && n === n.toUpperCase() && /\p{Lu}/u.test(n));
+    const isSmall = others.length && others.every((n) => /^\p{Ll}/u.test(n));
+    let name = isLoud ? words.join('_').toUpperCase() : words.map((w, i) => (i || !isSmall ? w[0].toUpperCase() + w.slice(1) : w[0].toLowerCase() + w.slice(1))).join('');
+    if (/^\p{N}/u.test(name)) name = 'N' + name;
+    let unique = name;
+    for (let i = 2; taken.has(unique) || /^(?:end|graph|class|style|state|default|note)$/i.test(unique); i++) unique = name + i;
+    return unique;
+  }
+
+  // How each diagram type writes a new element and a link to it. Each entry gets the name it comes
+  // from, the new name, the label, whether the element is new, and the syntax of the one it comes
+  // from. It gives the ways to try; each has lines for next to that element, and for the end.
+  const quote = (t) => t.replace(/"/g, '#quot;');
+  const CONNECT = {
+    flow: (from, to, label, isNew) => (!isNew || label === to ? [[[`${from} --> ${to}`], []]]
+      : [[[`${from} --> ${to}[${label}]`], []], [[`${from} --> ${to}["${quote(label)}"]`], []]]),
+    stateDiagram: (from, to, label, isNew) => [[[`${from} --> ${to}`, ...(isNew && label !== to ? [`${to} : ${label}`] : [])], []]],
+    classDiagram: (from, to, label, isNew) => [[[`${from} --> ${to}`, ...(isNew && label !== to ? [`class ${to}["${quote(label)}"]`] : [])], []]],
+    er: (from, to, label, isNew) => [[[...(isNew && label !== to ? [`${to}["${quote(label)}"]`] : []), `${from} ||--o{ ${to} : has`], []]],
+    sequence: (from, to, label, isNew) => [[[], [...(isNew ? [`participant ${to}${label === to ? '' : ` as ${label}`}`] : []), `${from}->>${to}: Message`]]],
+    usecase: (from, to, label, isNew) => [[[...(isNew ? [`${to}("${quote(label)}")`] : [])], [`${from} --> ${to}`]], [[], [...(isNew ? [`${to}("${quote(label)}")`] : []), `${from} --> ${to}`]]],
+    c4: (from, to, label, isNew, node) => {
+      const macro = (/^(?:System|Container|Component)/.exec(node.macro || '') || /Context|Container|Component/.exec(shown.src) || ['System'])[0].replace('Context', 'System');
+      return [[isNew ? [`${macro}(${to}, "${quote(label)}")`] : [], [`Rel(${from}, ${to}, "Uses")`]]];
+    },
+    architecture: (from, to, label, isNew, node) => {
+      const group = /\sin\s+\S+\s*$/.exec(shown.src.slice(node.range.start, node.range.end));
+      return ['R --> L', 'B --> T', 'L --> R', 'T --> B'].map((sides) => [isNew ? [`service ${to}(server)[${label}]${group ? group[0].trimEnd() : ''}`] : [],
+        [`${from}:${sides.split(' --> ')[0]} --> ${sides.split(' --> ')[1]}:${to}`]]);
+    },
+    mindmap: (from, to, label, isNew) => (isNew ? [[['  ' + label], []]] : [])
+  };
+  const connectWays = (type) => CONNECT[FLOWS.includes(type) ? 'flow' : type];
+
+  // The element that a text is the name or the label of.
+  function elementCalled(text) {
+    for (const [id, places] of links.places) {
+      if (isLink(id)) continue;
+      const [own] = usesOf(id);
+      if (own && (own.name === text || places.some((p) => { const at = p.node && labelIn(p.node, shown.src); return at && shown.src.slice(at.start, at.end) === text; }))) return own.name;
+    }
+    return '';
+  }
+
+  async function connectTo(id, text) {
+    const src = shown.src;
+    const { parsed, type } = shown;
+    const statements = statementsOf(parsed.ast);
+    const declaration = declarationOf(id);
+    const [own] = usesOf(id);
+    const from = own ? own.name : '';
+    const known = type === 'mindmap' ? '' : elementCalled(text);
+    if (known === from && known) return { error: 'That is the element itself' };
+    const to = known || nameFor(text);
+    const group = (links.places.get(id) || []).map((p) => p.node).find((n) => n && CONTAINERS.has(n.type));
+    const near = group ? group.range : statements.find((s) => declaration.start >= s.start && declaration.end <= s.end) || declaration;
+    const [, beside] = lineBounds(src, near.end - 1 > near.start ? near.end - 1 : near.start);
+    const end = src.trimEnd().length;
+    const indent = indentAt(src, near.start);
+    for (const [there, atEnd] of connectWays(type)(from, to, text, !known, declaration.node || {})) {
+      const write = (lines, pad) => lines.map((l) => '\n' + pad + l).join('');
+      const last = statements[statements.length - 1];
+      const parts = [{ start: beside, end: beside, text: write(there, indent) }, { start: end, end, text: write(atEnd, last && last.parent.type === 'Document' ? indentAt(src, last.start) : '  ') }].filter((e) => e.text);
+      const at = flowEdges().filter((e) => { const p = (links.places.get(e.ast) || [])[0]; return p && p.start < beside; }).length;
+      const edits = [...parts, ...(flowEdges().length ? linkStyleEdits(statements, (n) => (n >= at ? n + 1 : n)) : [])].sort((a, b) => a.start - b.start);
+      const change = await tryDrawing(withEdits(src, edits));
+      if (!change || change.lost.length) continue;
+      const newLinks = change.gained.filter((s) => isLink(s.id));
+      const elements = change.gained.filter((s) => !isLink(s.id));
+      const says = (s) => /fa:|mdi:|\$\$|[`*<&#]/.test(text) || s.text.includes(text.replace(/\s+/g, ''));
+      if (newLinks.length !== (type === 'mindmap' ? 0 : 1) || elements.length !== (known ? 0 : 1) || !elements.every(says)) continue;
+      // The new element's text is selected, or the new link's.
+      const first = edits.find((e) => parts.includes(e));
+      const shift = edits.slice(0, edits.indexOf(first)).reduce((n, e) => n + e.text.length - (e.end - e.start), 0);
+      const inside = known ? first.text.lastIndexOf(to) : Math.max(first.text.indexOf(to), 0);
+      const length = known || first.text.includes(to) ? to.length : 0;
+      const from0 = first.start + shift + (length ? inside : first.text.length);
+      return { edits, select: { start: from0, end: from0 + length }, known };
+    }
+    return { error: known ? `A link to “${known}” can’t be added here` : 'This can’t be added here' };
+  }
+
   // Waits for a render that is due. False when the drawing doesn't belong to the text as it is now.
   async function isDrawnAsWritten() {
     for (let i = 0; i < 5 && hasMermaid && !isCurrentInput(shown) && !isCurrentInput(failed); i++) await renderDiagram();
@@ -2859,13 +3205,16 @@ flowchart LR
     picked = id;
     if (editing && editing.id !== id) closeForm();
     if (!id) { toolsEl.hidden = true; return; }
-    const { uses, label } = abilities(id);
+    const { uses, label, canConnect, canDelete, isGroup } = abilities(id);
+    $('shape-connect').hidden = !canConnect;
+    $('shape-delete').hidden = !canDelete;
+    $('shape-delete').textContent = isGroup ? 'Ungroup' : 'Delete';
     $('shape-label').hidden = !label;
     $('shape-label').textContent = label && !label.at ? 'Add label' : 'Edit label';
     $('shape-rename').hidden = !uses.length;
     $('shape-uses').hidden = uses.length < 2;
     $('shape-uses').textContent = `${uses.length} uses`;
-    toolsEl.hidden = !!editing || !(label || uses.length);
+    toolsEl.hidden = !!editing || !(label || uses.length || canConnect || canDelete);
     placeTools();
   }
 
@@ -2890,19 +3239,22 @@ flowchart LR
     if (!(await isDrawnAsWritten())) { toast('Fix the error first: shapes are edited through their text', 'error'); return; }
     id = id || picked || shapeAtCursor();
     if (!id || !diagramLinks() || !links.places.has(id)) { toast('The text at the cursor has no shape of its own', 'info'); return; }
-    const { uses, label } = abilities(id);
+    const { uses, label, canConnect } = abilities(id);
     mode = mode || (label ? 'label' : 'name');
-    if (mode === 'name' ? !uses.length : !label) {
+    if (mode === 'connect') {
+      if (!canConnect) { toast('Nothing can be connected to this shape here', 'info'); return; }
+    } else if (mode === 'name' ? !uses.length : !label) {
       // A label that is the name itself, or the other way round.
       mode = mode === 'name' ? 'label' : 'name';
       if (mode === 'name' ? !uses.length : !label) { toast('This shape has no text that can be edited here', 'info'); return; }
     }
     if (state.layout === 'code') setLayout('split');
     setGlow(id);
-    const at = mode === 'name' ? uses[0] : label.at;
+    const at = mode === 'name' ? uses[0] : mode === 'label' ? label.at : null;
     editing = { id, mode, was: at ? shown.src.slice(at.start, at.end) : '' };
     toolsEl.hidden = true;
-    $('shape-field-name').textContent = mode === 'name' ? (uses.length > 1 ? `Rename in ${uses.length} places` : 'Rename') : 'Label';
+    $('shape-field-name').textContent = mode === 'connect' ? 'Connect to' : mode === 'label' ? 'Label' : uses.length > 1 ? `Rename in ${uses.length} places` : 'Rename';
+    fieldEl.placeholder = mode !== 'connect' ? '' : shown.type === 'mindmap' ? 'A new topic' : 'A new element, or the name of one';
     $('shape-error').textContent = '';
     fieldEl.value = editing.was;
     formEl.hidden = false;
@@ -2925,8 +3277,8 @@ flowchart LR
     job.busy = true;
     const uses = usesOf(job.id);
     const src = shown.src;
-    const { edits, error } = isCurrentInput(shown)
-      ? await (job.mode === 'name' ? renameWays : labelWays)(job.id, text)
+    const { edits, error, select, known } = isCurrentInput(shown)
+      ? await { name: renameWays, label: labelWays, connect: connectTo }[job.mode](job.id, text)
       : { error: 'The text has changed. Try again.' };
     job.busy = false;
     if (job.cancelled) return;
@@ -2940,7 +3292,9 @@ flowchart LR
     }
     if (open) closeForm();
     unlinkRows();
-    applyEdits(src, edits);
+    pickNext = job.mode === 'connect';
+    applyEdits(src, edits, select);
+    if (job.mode === 'connect' && known) toast(`Linked to “${known}”`);
     if (job.mode !== 'name') return;
     toast(`Renamed in ${edits.length} place${edits.length === 1 ? '' : 's'}`);
     const left = lineWith(uses[0].name);
@@ -2956,13 +3310,14 @@ flowchart LR
   }
 
   // All of it in one step, so that one undo takes it back.
-  function applyEdits(src, edits) {
+  function applyEdits(src, edits, select) {
     const [first, last] = [edits[0], edits[edits.length - 1]];
     const text = withEdits(src.slice(first.start, last.end), edits.map((e) => ({ start: e.start - first.start, end: e.end - first.start, text: e.text })));
     // The browser keeps undo steps only for a text box that is on screen. Nothing is painted in between.
     const hidden = state.layout === 'preview';
     if (hidden) workspaceEl.dataset.layout = 'split';
-    edit(first.start, last.end, text, first.start, first.start + first.text.length);
+    const { start, end } = select || { start: first.start, end: first.start + first.text.length };
+    edit(first.start, last.end, text, start, end);
     if (hidden) { code.blur(); workspaceEl.dataset.layout = 'preview'; }
   }
 
@@ -2991,6 +3346,8 @@ flowchart LR
   $('shape-label').addEventListener('click', () => editShape('label'));
   $('shape-rename').addEventListener('click', () => editShape('name'));
   $('shape-uses').addEventListener('click', nextUse);
+  $('shape-connect').addEventListener('click', () => editShape('connect'));
+  $('shape-delete').addEventListener('click', () => deleteShape());
   formEl.addEventListener('submit', (e) => { e.preventDefault(); commitForm(); });
   formEl.addEventListener('keydown', (e) => {
     e.stopPropagation();
@@ -4146,6 +4503,8 @@ flowchart LR
 
     { id: 'edit.rename', group: 'Edit', title: 'Rename element', sub: 'Everywhere in the diagram', keys: 'Alt+R', run: () => editShape('name') },
     { id: 'edit.label', group: 'Edit', title: 'Edit label', sub: 'Of the shape at the cursor', keys: 'Alt+L', run: () => editShape('label') },
+    { id: 'edit.connect', group: 'Edit', title: 'Connect to another element', sub: 'A new one, or one by its name', keys: 'Alt+C', run: () => editShape('connect') },
+    { id: 'edit.delete', group: 'Edit', title: 'Delete shape', sub: 'With its links', keys: 'Alt+Delete', run: () => deleteShape() },
     { id: 'edit.uses', group: 'Edit', title: 'Go to the next use', sub: 'Of the element at the cursor', keys: 'Alt+U', run: nextUse },
     { id: 'edit.comment', group: 'Edit', title: 'Toggle comment', keys: 'Mod+/', run: editorActions.toggleComment },
     { id: 'edit.moveUp', group: 'Edit', title: 'Move line up', keys: 'Alt+Up', run: () => editorActions.moveLines(-1) },
@@ -4378,6 +4737,8 @@ flowchart LR
     KeyR: () => editShape('name'),
     KeyL: () => editShape('label'),
     KeyU: nextUse,
+    KeyC: () => editShape('connect'),
+    Delete: () => deleteShape(),
     KeyN: newFile,
     KeyZ: toggleWrap
   };
