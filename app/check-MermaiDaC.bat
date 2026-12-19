@@ -46,6 +46,8 @@ if (($html.Length - $html.Replace($body, '').Length) -ne $body.Length) { Stop-Ch
 
 # The editor starts with what it finds saved in the browser, and each run has a profile of its
 # own, so a script ahead of the editor's can choose the diagram and its settings.
+# Edge runs the page's clock ahead while the page is idle, and doesn't wait for a worker. So the
+# page that needs the plugins gets none, and draws by itself. The tests cover drawing in a worker.
 $plugins = @{
     code = "flowchart LR`n  A[`"fa:fa-car Car`"] --> B@{ icon: `"mdi:home`", form: `"square`", label: `"Home`" }`n  B --> C[`"`$`$E = mc^2`$`$`"]"
     layoutEngine = 'elk'
@@ -54,7 +56,7 @@ $plugins = @{
 $typo = @{ code = "flowchart LR`n  Core --> WorkerA[Stream Processor]`n  WrokerA --> Queue[Event Bus]" } | ConvertTo-Json -Compress
 $runs = @(
     @{ name = 'the starting diagram'; setup = ''; quiet = $true },
-    @{ name = 'a diagram that needs the plugins'; setup = "<script>localStorage.setItem('mermaid_studio_state_v2', $(ConvertTo-Json $plugins -Compress));</script>"; quiet = $true },
+    @{ name = 'a diagram that needs the plugins'; setup = "<script>window.Worker = undefined; localStorage.setItem('mermaid_studio_state_v2', $(ConvertTo-Json $plugins -Compress));</script>"; quiet = $true },
     @{ name = 'a diagram with a mistyped name'; setup = "<script>localStorage.setItem('mermaid_studio_state_v2', $(ConvertTo-Json $typo -Compress));</script>"; says = 'WrokerA' }
 )
 

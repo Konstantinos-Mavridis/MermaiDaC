@@ -43,6 +43,7 @@ You need a current desktop browser. Each release is tested in Microsoft Edge. In
 
 - Live preview, syntax highlighting, and errors that take you to the exact text they are about
 - Click a shape, a link or a row in the diagram to select the text that declares it. The other way round, the shape at the cursor glows on the canvas.
+- Keep typing while a large diagram is drawn: that happens in the background, and a drawing that is outdated and has long to go is stopped
 - Find your way in large diagrams: an outline lists everything in the diagram, with a search, and points out elements that aren't linked or go round in a cycle. Focus fades all but what leads to an element and what it leads to. The arrow keys go from shape to shape.
 - Edit on the canvas: double-click a shape or a link to change its label, rename an element everywhere it's mentioned, connect it to a new or existing element, or delete it with its links. Each edit is a change to the text that one undo takes back, and it's only made if nothing else in the diagram would change.
 - Paste a fenced `mermaid` block from Markdown and only the diagram goes in. If a paste or a Markdown file has several, you choose one.
@@ -141,7 +142,7 @@ The editor is plain HTML, CSS and JavaScript, with no framework or package manag
 | `app/dist/` | The built page (not in the repository) |
 | `.github/workflows/` | The workflows that test each change, build a release and put it online |
 
-**The regression tests** open the built page in Microsoft Edge, offline, and use it as a person would. They cover all 40 templates in light and dark mode, every theme, look and layout engine, every export, drafts, files and Markdown, recovery from errors, and edits that overtake a render. GitHub runs them on every push to `main` and every pull request. A new template needs a line in `app/tests/MermaiDaC.tests.js`; the tests fail without it.
+**The regression tests** open the built page in Microsoft Edge, offline, and use it as a person would. They cover all 40 templates in light and dark mode, every theme, look and layout engine, every export, drafts, files and Markdown, recovery from errors, and edits that overtake a render. They also measure how long it takes from the last edit in a large diagram to its preview, and how long the page is held up meanwhile. GitHub runs them on every push to `main` and every pull request. A new template needs a line in `app/tests/MermaiDaC.tests.js`; the tests fail without it.
 
 **To change the Mermaid version,** edit the package's address, SHA-256 and folder in `app/third-party/third-party.json`, and the path in `ENGINE_SRC` in `app/src/MermaiDaC.js`; icon packs are listed the same way, and in `ICON_PACKS`. The build stops if they don't match. Rename `mermaid-max-<version>-notices.txt` to the new version too, after checking that it still covers what Mermaid's own notices leave out.
 

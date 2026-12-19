@@ -2570,6 +2570,232 @@
   });
 
   /* ============================================================
+     DRAWING IN A WORKER, AND HOW FAST IT IS
+     ============================================================ */
+  // Counts what workers are given to draw, what they finish, and how many are ended.
+  const workers = { sent: 0, drawn: 0, refused: 0, ended: 0, warm: 0 };
+  const watchWorkers = () => {
+    const Real = window.Worker;
+    window.Worker = class extends Real {
+      constructor(...args) { super(...args); this.addEventListener('message', ({ data }) => { if (data.id === 'ms-warm') workers.warm++; else if (data.id) workers[data.svg ? 'drawn' : 'refused']++; }); }
+      postMessage(data) { if (data.src && data.id !== 'ms-warm') workers.sent++; super.postMessage(data); }
+      terminate() { workers.ended++; super.terminate(); }
+    };
+  };
+  const resetWorkers = () => { for (const k of Object.keys(workers)) workers[k] = 0; };
+  const net = (n) => Array.from({ length: n }, (_, i) => `  n${i} --> n${(i * 7 + 1) % n}\n  n${i} --> n${(i * 7 + 14) % n}`).join('\n');
+  const ELK = '---\nconfig:\n  layout: elk\n---\nflowchart LR\n';
+  // How long the page is held up, at most, until the function that this gives is called.
+  function watchPauses() {
+    let longest = 0;
+    let last = performance.now();
+    let isOn = true;
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => { const now = performance.now(); longest = Math.max(longest, now - last); last = now; if (isOn) port2.postMessage(0); };
+    port2.postMessage(0);
+    return () => { isOn = false; return Math.round(longest); };
+  }
+  // Types without a break, and measures from the last edit to the drawing of it.
+  async function typeAway(base, edits = 20, gap = 60) {
+    resetWorkers();
+    const pauses = watchPauses();
+    const start = performance.now();
+    let last = 0;
+    for (let i = 0; i < edits; i++) {
+      await wait(Math.max(0, start + i * gap - performance.now()));
+      last = start + i * gap;   // when it was due: a page that is held up is late with it
+      enter(`${base}\n  n0 --> last[Edit ${i}.]`);
+    }
+    await until(() => isSettled() && drawn(`Edit ${edits - 1}.`), 'the last edit to be drawn', 60000);
+    const latency = Math.round(performance.now() - last);
+    const pause = pauses();
+    expectLive();
+    return { latency, pause };
+  }
+
+  test('Performance: typing in a large diagram', { saved: {}, before: watchWorkers }, async (check) => {
+    await ready();
+    const measured = {};
+    const alone = async (base) => { const t0 = performance.now(); await type(`${base}\n  n0 --> one[Alone]`); return Math.round(performance.now() - t0); };
+    await check('a layout that takes long', async () => {
+      const slow = ELK + net(110);
+      await type(slow);
+      const once = await alone(slow);
+      const { latency, pause } = await typeAway(slow);
+      const note = `${latency} ms from the last edit to its preview (${once} ms without typing before), longest pause ${pause} ms, ${workers.drawn} of ${workers.sent} drawings finished`;
+      ok(once > 300, `it only takes ${once} ms: too fast for this test`);
+      ok(latency < once * 1.6 + 600, `it is slow: ${note}`);
+      ok(pause < Math.max(250, once * .35), `it holds up the page: ${note}`);
+      ok(workers.sent >= 1 && workers.drawn <= 3, `outdated drawings are finished: ${note}`);
+      Object.assign(measured, { once });
+      return note;
+    });
+    await check('edits that keep overtaking a drawing', async () => {
+      const slow = ELK + net(110);
+      await type(slow);
+      const { latency, pause } = await typeAway(slow, 6, 900);
+      const note = `${latency} ms from the last edit to its preview, longest pause ${pause} ms, ${workers.drawn} of ${workers.sent} drawings finished and ${workers.ended} stopped`;
+      ok(workers.sent >= 2, `no drawing was overtaken: ${note}`);
+      ok(latency < measured.once * 1.6 + 1800, `it is slow: ${note}`);   // what is nearly done may be finished first
+      ok(pause < Math.max(250, measured.once * .35), `it holds up the page: ${note}`);
+      return note;
+    });
+    await check('a drawing that has much longer to go is stopped', async () => {
+      resetWorkers();
+      const pauses = watchPauses();
+      enter(ELK + net(260));   // takes many seconds
+      await until(() => workers.sent === 1, 'the drawing to begin');
+      const t0 = performance.now();
+      enter(ELK + net(260) + '\n  n1 --> later[Later]');
+      await until(() => workers.ended === 1 && workers.sent === 2, 'it to be stopped for the next one');
+      const stopped = Math.round(performance.now() - t0);
+      const quick = performance.now();
+      enter(flow('After all'));
+      await until(() => isSettled() && drawn('After all'), 'a small diagram');
+      const latency = Math.round(performance.now() - quick);
+      await until(() => workers.ended >= 2, 'the second one to be stopped');
+      const note = `stopped ${stopped} ms after the edit, longest pause ${pauses()} ms`;
+      equal(workers.drawn, 0, 'the drawings that were finished');
+      ok(stopped < 12000, `outdated work goes on: ${note}`);
+      ok(latency < Math.max(450, measured.once * .5), `the next diagram took ${latency} ms`);
+      await staysOn('After all');
+      return note;
+    });
+    await check('a small diagram while the large one is drawn', async () => {
+      resetWorkers();
+      enter(ELK + net(110) + '\n  n1 --> never[Never shown]');
+      await until(() => workers.sent === 1, 'the large one to start');
+      const t0 = performance.now();
+      enter(flow('Quick'));
+      await until(() => isSettled() && drawn('Quick'), 'the small one');
+      const latency = Math.round(performance.now() - t0);
+      ok(latency < Math.max(450, measured.once * .5), `it took ${latency} ms, and the large one takes ${measured.once}`);
+      await staysOn('Quick');
+      equal([workers.ended, workers.drawn], [1, 0], 'the workers that were ended, and the drawings they finished');
+      return `${latency} ms from the edit to its preview`;
+    });
+    await check('many elements', async () => {
+      const large = 'flowchart LR\n' + net(500);
+      await type(large);
+      const once = await alone(large);
+      const { latency, pause } = await typeAway(large, 20, 50);
+      const note = `${latency} ms from the last edit to its preview (${once} ms without typing before), longest pause ${pause} ms, ${workers.drawn} of ${workers.sent} drawings finished`;
+      ok(latency < once * 1.8 + 600, `it is slow: ${note}`);
+      ok(pause < once * .9 + 150, `it holds up the page: ${note}`);
+      return note;
+    });
+    await check('a small diagram is drawn on the page', async () => {
+      await type(flow('Small'));
+      await type(flow('Small again'));
+      const { latency, pause } = await typeAway(flow('Small'));
+      const note = `${latency} ms from the last edit to its preview, longest pause ${pause} ms`;
+      equal(workers.sent, 0, 'the drawings that went to a worker');
+      ok(latency < 1000, `it is slow: ${note}`);
+      return note;
+    });
+  });
+
+  test('Worker: the same drawings as on the page', { saved: {}, before: watchWorkers }, async (check) => {
+    await ready();
+    // Blank lines make the text long enough for a worker, and change nothing in the drawing.
+    const longer = (text) => text + '\n'.repeat(2100);
+    const compare = async (name, text) => {
+      await type(text);
+      // The wavy borders of Cynefin follow from the id of the drawing, which is another one each time.
+      const look = () => (name === 'cynefin' ? squeeze(drawing().textContent) : markup());
+      const onPage = look();
+      const before = workers.drawn;
+      await type(longer(text));
+      equal(workers.drawn, before + 1, `the number of drawings by a worker for ${name}`);
+      const isSame = look() === onPage;
+      await type(text);   // as it was, so the next template opens without a question
+      equal(isSame, true, `${name} being the same`);
+    };
+    for (const id of Object.keys(TEMPLATES)) {
+      if (['json', 'yaml', 'layout-elk'].includes(id)) continue;   // two that fold on the page, and one that never is drawn there
+      await check(id, async () => { await openTemplate(id); await compare(id, source()); });
+    }
+    await check('the hand-drawn look and another theme', async () => {
+      await rendered(() => choose('seg-look', 'handDrawn'));
+      await compare('a sketch', CLUSTER);
+      await rendered(() => choose('seg-look', 'classic'));
+      await rendered(() => setTheme(uiMode() === 'dark' ? 'neo-dark' : 'neo'));
+      await compare('Neo', CLUSTER);
+    });
+    await check('an edit on the canvas that another drawing overtakes is still made', async () => {
+      const slow = ELK + net(60);
+      await type(`${slow}\n  n0 --> last[Last]\n`);
+      const isDark = uiMode() === 'dark';
+      cursorAt('last[Last]');
+      equal(await change(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', code: 'Delete', altKey: true, bubbles: true, cancelable: true }));
+        setTheme(isDark ? 'redux-dark' : 'redux');
+      }), '', 'the refusal');
+      ok(!source().includes('Last') && source().startsWith(slow), `the text ends in ${source().slice(-40)}`);
+      await until(() => isSettled() && !drawn('Last'), 'the preview');
+      expectLive();
+      await rendered(() => setTheme(isDark ? 'neo-dark' : 'neo'));
+    });
+    await check('it can be clicked, edited and exported like the others', async () => {
+      await type(longer(CLUSTER));
+      clickAt(pointOn('n:B'));
+      equal(selected(), 'B[Two]', 'the text of a shape');
+      await open('n:B', 'shape-rename');
+      equal(await fill('Beta'), '', 'the answer to a rename');
+      clickAt(pointOn('n:D'));
+      equal(await change(() => $('shape-delete').click()), '', 'the answer to deleting');
+      const svg = await output(() => command('export.svg'), 'the export');
+      ok(/Two/.test(svg.text) && !/Four/.test(svg.text), 'the export is of something else');
+    });
+  });
+
+  test('Worker: what stays on the page', { saved: {}, before: watchWorkers }, async (check) => {
+    await ready();
+    const long = '\n'.repeat(2100);
+    await check('folding JSON, and HTML labels', async () => {
+      await type('json\n{"a": {"b": 1}}' + long);
+      expectLive();
+      await type('flowchart LR\n  A["<ul><li>First</li></ul>"] --> B');
+      await rendered(() => $('sw-html').click());
+      await type(source() + long);
+      expectLive();
+      equal([workers.sent, !!drawing().querySelector('foreignObject')], [0, true], 'the drawings that went to a worker, and HTML in the drawing');
+      await rendered(() => $('sw-html').click());
+    });
+    await check('an error says the same, with its place', async () => {
+      const broken = 'flowchart LR\n  A1 --> B1\n  ??? [';
+      await type(broken);
+      const said = [panel(), $('problem-line').textContent];
+      await type(broken + long);
+      equal(workers.refused > 0, true, 'a worker having tried');
+      equal([panel(), $('problem-line').textContent], said, 'the message');
+    });
+    await check('names are still checked for typos', async () => {
+      await type('flowchart LR\n  Core --> WorkerA[Reader]\n  WrokerA --> Queue' + long);
+      equal($('problem-title').textContent, '1 possible typo', 'the warning');
+    });
+  });
+
+  for (const [how, breakIt] of Object.entries({
+    'can not be made': () => { window.Worker = class { constructor() { throw new DOMException('Not allowed', 'SecurityError'); } }; },
+    'fails as it starts': () => { const Real = window.Worker; window.Worker = class extends Real { constructor() { super(URL.createObjectURL(new Blob(['throw new Error("broken")'], { type: 'text/javascript' }))); } }; },
+    'can not load Mermaid': () => { const Real = window.Worker; window.Worker = class extends Real { postMessage(data) { super.postMessage(data.setup ? { setup: { ...data.setup, entry: 'data:text/javascript,throw 1' } } : data); } }; },
+    'does not exist': () => { window.Worker = undefined; }
+  })) {
+    test(`Worker: one that ${how}`, { saved: {}, before: breakIt }, async (check) => {
+      await ready();
+      await check('the page draws instead', async () => {
+        await type(big('From the page'));
+        expectLive();
+        ok(drawn('From the page'), 'it drew something else');
+        await type(ELK + net(12) + '\n  n0 --> x[With ELK]');
+        expectLive();
+        ok(drawn('With ELK'), 'it drew something else');
+      });
+    });
+  }
+
+  /* ============================================================
      RUNNING
      ============================================================ */
   const query = new URLSearchParams(location.search);
@@ -2599,7 +2825,7 @@
     async run() {
       const results = [];
       const attempt = async (name, fn) => {
-        try { await fn(); results.push({ name }); } catch (err) { results.push({ name, error: (err && err.message) || String(err) }); }
+        try { const note = await fn(); results.push(typeof note === 'string' ? { name, note } : { name }); } catch (err) { results.push({ name, error: (err && err.message) || String(err) }); }
       };
       if (document.readyState !== 'complete') await new Promise((resolve) => window.addEventListener('load', resolve, { once: true }));
       try { await current.steps[step](attempt); } catch (err) { results.push({ name: `step ${step + 1}`, error: (err && err.message) || String(err) }); }

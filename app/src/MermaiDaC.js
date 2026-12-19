@@ -1766,7 +1766,7 @@ flowchart LR
   // The settings chosen in the editor; a diagram's own front matter still overrides them.
   // Callers pass `overrides` for one-off renders (text output, swatches, the PNG fallback).
   const chosenConfig = () => ({ theme: state.theme, look: state.look, layout: state.engine, htmlLabels: state.htmlLabels });
-  function applyConfig(overrides) {
+  function fullConfig(overrides) {
     const cfg = Object.assign({
       startOnLoad: false,
       securityLevel: 'strict',
@@ -1775,6 +1775,10 @@ flowchart LR
     // Only what differs from Mermaid's own defaults is sent.
     if (cfg.layout === DEFAULT_LAYOUT) delete cfg.layout;
     if (cfg.look === 'classic') delete cfg.look;
+    return cfg;
+  }
+  function applyConfig(overrides) {
+    const cfg = fullConfig(overrides);
     const key = JSON.stringify(cfg);
     if (key === configKey) return;
     configKey = key;
@@ -2144,6 +2148,7 @@ flowchart LR
     const seq = ++renderSeq;
     const input = renderInput();
     const { src } = input;
+    stopDrawing();
     applyCanvasLook();
     if (!hasMermaid) return;
     if (!src.trim()) { showEmpty(); return; }
@@ -2161,8 +2166,21 @@ flowchart LR
       try { return await work(); } finally { elapsed += performance.now() - t0; }
     };
     const isWanted = () => seq === renderSeq && isCurrentInput(input);
+    let isDrawnElsewhere = false;
+    const compareNames = (type) => findLookalikes(src, type, parsed.symbols || []);
     try {
-      result = await enqueue(async () => {
+      if (isForDrawer(src, input.config)) {
+        result = await drawInDrawer(id, src, fullConfig(input.config));
+        // Putting a large drawing on the page takes a while as well: not for one that is outdated.
+        await letEditsIn();
+        if (!isWanted()) throw CANCELLED;
+        if (result) {
+          ({ parsed, ms: elapsed } = result);
+          isDrawnElsewhere = true;
+          if (state.nameCheck) lookalikes = compareNames(result.diagramType);
+        }
+      }
+      result = result || await enqueue(async () => {
         if (!isWanted()) throw CANCELLED;
         applyConfig(input.config);
         // Drawing, which takes longest, reuses what this parses and loads.
@@ -2172,7 +2190,7 @@ flowchart LR
         const drawn = await timed(() => mermaid.render(id, src));
         if (state.nameCheck) {
           await letEditsIn();
-          lookalikes = isWanted() ? findLookalikes(src, drawn.diagramType, parsed.symbols || []) : null;
+          lookalikes = isWanted() ? compareNames(drawn.diagramType) : null;
         }
         return drawn;
       });
@@ -2183,17 +2201,258 @@ flowchart LR
     if (seq !== renderSeq) return;
     if (failure === CANCELLED) { scheduleRender(); return; }   // for the edit that overtook this render
     setBusy(false);
-    lastRenderMs = elapsed;
+    if (!isDrawnElsewhere) lastRenderMs = elapsed;
     failed = failure ? input : null;
     if (failure) { showRenderError(failure, src); return; }
     shown = { ...input, parsed, type: result.diagramType };
     showDiagram(result, elapsed, lookalikes);
   }
 
-  // Debounce scales with how expensive the diagram is, so heavy layouts don't thrash.
+  // On the page, the wait grows with how long the diagram takes, so that slow ones don't follow each
+  // other. In a worker they hold up nothing and can be stopped, so it is only for a pause in typing.
   function scheduleRender() {
     clearTimeout(renderTimer);
-    renderTimer = setTimeout(renderDiagram, clamp(lastRenderMs * 0.6, 120, 500));
+    const wait = isForDrawer(code.value, chosenConfig()) ? clamp(lastDrawerMs * 0.2, 120, 400) : clamp(lastRenderMs * 0.6, 120, 500);
+    renderTimer = setTimeout(renderDiagram, wait);
+  }
+
+  /* ============================================================
+     DRAWING IN A WORKER — so that it can be stopped
+     ============================================================ */
+  // On the page, a drawing that has begun holds up everything else until it is done, which can take
+  // seconds. A worker draws beside the page, and can be ended at any time. It gives the same drawing,
+  // character for character. Small diagrams are drawn faster than it is worth the trip.
+  const DRAWER_FROM = 2000;   // characters, or any with ELK
+  const PATIENCE = 200;       // milliseconds that a drawing goes on when no other follows in a worker
+  const COLD_START = 1500;    // milliseconds that a new worker is behind one that has drawn before
+  const SPARE_FOR = 60000;    // milliseconds that a spare worker is kept
+  let engineSources = null;   // address: text, of Mermaid's modules in a built page, until they are linked
+  let spare = null;           // a second one, like `drawer`, while drawings take long
+  let spareTimer = 0;
+  let lastDrawerMs = 0;       // what the last drawing in a worker took
+  let drawerSetup = null;     // what a worker needs to start
+  let drawer = null;          // the one that is open: { worker, ready, busy: { id, job, since, over, finish } }
+  let drawing = null;         // the drawing that is waited for: { over, resolve, reject }
+  let drawerFails = typeof Worker !== 'function';
+
+  // This runs in the worker, from its text: nothing of the page is there.
+  function drawerMain(unpack) {
+    // elkjs would take a place without a document for a worker of its own, and take over the messages.
+    self.document = {};
+    const copies = {};
+    self.moduleAt = (address) => copies[address] || address;
+    const asked = new Map();
+    const iconsOf = (src) => new Promise((resolve) => { asked.set(src, resolve); self.postMessage({ icons: src }); })
+      .then(async ({ packed, url }) => (packed ? JSON.parse(await unpack(packed)) : (await fetch(url)).json()));
+    let api = null;
+    const start = async ({ entry, recipe, packs }) => {
+      for (const [address, pieces] of recipe) {
+        const parts = pieces.map((p) => (typeof p === 'string' ? copies[p] : p));
+        copies[address] = URL.createObjectURL(new Blob(parts, { type: 'text/javascript' }));
+      }
+      api = (await import(self.moduleAt(entry))).default;
+      api.registerIconPacks(packs.flatMap(({ src, names }) => {
+        let icons = null;
+        const loader = () => (icons = icons || iconsOf(src));
+        return names.map((name) => ({ name, loader }));
+      }));
+      self.postMessage({ ready: true });
+    };
+    self.addEventListener('message', async ({ data }) => {
+      if (data.setup) { start(data.setup).catch((e) => self.postMessage({ broken: String(e) })); return; }
+      if (data.icons) { asked.get(data.icons)(data); return; }
+      const { id, src, config } = data;
+      try {
+        const t0 = performance.now();
+        api.initialize(config);
+        const { ast, symbols, model } = (await api.prepare(src)).parse;
+        const { svg, diagramType, warnings, bindFunctions } = await api.render(id, src);
+        // What has to be measured or brought to life on a page can't be done here.
+        if (bindFunctions || svg.includes('<foreignObject')) throw new Error('This needs a page');
+        self.postMessage({
+          id, svg, diagramType, ms: performance.now() - t0,
+          warnings: (warnings || []).map((w) => ({ code: w && w.code, message: String((w && w.message) || w) })),
+          parsed: { ast, symbols, model: { edges: model && model.edges } }
+        });
+      } catch (_) { self.postMessage({ id }); }   // the page tries, and says what is wrong
+    });
+  }
+
+  // A worker has no import map, and on a page opened from disk it can only load modules it has made
+  // itself. So each module is cut where it names another that it needs at once, for a worker to put in
+  // the address of its own copy. For those it loads later, it asks `moduleAt`. Gives the modules in an
+  // order in which each comes after the ones it needs: [address, pieces], a piece being a Blob or an address.
+  async function cutModules() {
+    const sources = engineSources;
+    const recipe = [];
+    const done = new Set();
+    const open = new Set();
+    let since = performance.now();
+    const add = async (address) => {
+      if (done.has(address)) return;
+      if (open.has(address)) throw new Error('Modules that load each other can’t be linked');
+      open.add(address);
+      const source = sources.get(address);
+      const pieces = [];
+      let at = 0;
+      const piece = (end) => pieces.push(new Blob([source.slice(at, end).replace(/\bimport\s*\(\s*("[^"]+\.mjs"|\w+\("[^"]+\.mjs"\))\s*\)/g, 'import(self.moduleAt($1))')]));
+      for (const m of source.matchAll(/(\bfrom\s*"|\bimport\s*")([^"]+)(?=")/g)) {
+        if (!sources.has(m[2])) continue;
+        await add(m[2]);
+        piece(m.index + m[1].length);
+        pieces.push(m[2]);
+        at = m.index + m[0].length;
+      }
+      piece(source.length);
+      recipe.push([address, pieces]);
+      done.add(address);
+      if (performance.now() - since > 8) { await letEditsIn(); since = performance.now(); }   // not to hold up typing
+    };
+    for (const address of sources.keys()) await add(address);
+    engineSources = null;
+    const block = $('mermaid-modules');
+    return { entry: block.dataset.base + block.dataset.entry, recipe };
+  }
+
+  // The open one, or else the spare, or a new one.
+  function openDrawer() {
+    if (!drawer) { drawer = spare || makeDrawer(); spare = null; }
+    return drawer;
+  }
+
+  function giveTo(own, id, src, config, job) {
+    let finish;
+    const over = new Promise((done) => { finish = done; });
+    own.busy = { id, job, since: performance.now(), over, finish };
+    own.worker.postMessage({ id, src, config });
+    return own.busy;
+  }
+
+  function makeDrawer() {
+    const own = { worker: null, ready: null, busy: null };
+    own.ready = (async () => {
+      drawerSetup = drawerSetup || (engineSources ? cutModules() : Promise.resolve({ entry: new URL(ENGINE_SRC, location.href).href, recipe: [] }));
+      const setup = { ...await drawerSetup, packs: ICON_PACKS };
+      const url = URL.createObjectURL(new Blob([`(${drawerMain})(${unpackBase64});`], { type: 'text/javascript' }));
+      const worker = own.worker = new Worker(url);
+      await new Promise((resolve, reject) => {
+        worker.onmessage = ({ data }) => {
+          if (data.ready) resolve();
+          else if (data.broken) reject(new Error(data.broken));
+          else if (data.icons) {
+            const block = document.querySelector(`script[data-icons="${data.icons}"]`);
+            worker.postMessage({ icons: data.icons, packed: block && block.textContent, url: new URL(data.icons, location.href).href });
+          } else if (own.busy && data.id === own.busy.id) {
+            if (data.svg && data.id !== 'ms-warm') lastDrawerMs = data.ms;
+            const { job, finish } = own.busy;
+            finish();
+            own.busy = null;
+            if (drawing && drawing === job) drawing.resolve(data.svg ? data : null);
+          }
+        };
+        worker.onerror = (e) => {
+          e.preventDefault();
+          reject(new Error(e.message));
+          if (drawer === own) drawer = null;
+          if (spare === own) spare = null;
+          if (!own.busy) return;
+          const { job, finish } = own.busy;
+          finish();
+          own.busy = null;
+          if (drawing && drawing === job) drawing.resolve(null);
+        };
+        worker.postMessage({ setup });
+      });
+      URL.revokeObjectURL(url);
+    })();
+    own.ready.catch(() => { drawerFails = true; if (drawer === own) drawer = null; if (spare === own) spare = null; });
+    return own;
+  }
+
+  // Resolves to the drawing, or to null when the page has to do it. Rejects when it is stopped.
+  function drawInDrawer(id, src, config) {
+    stopDrawing();
+    return new Promise((resolve, reject) => {
+      let finish;
+      const job = drawing = {
+        over: new Promise((done) => { finish = done; }),
+        resolve: (value) => { if (drawing === job) drawing = null; finish(); resolve(value); },
+        reject: (e) => { finish(); reject(e); }
+      };
+      const send = async () => {
+        while (drawing === job) {
+          const own = openDrawer();
+          await own.ready;
+          if (drawing !== job || drawer !== own) continue;
+          if (own.busy) {
+            // An outdated drawing is in the way. With little left to do, it is done before another
+            // worker would have caught up. With more, it is stopped as soon as another one is warm.
+            if (timeLeft(own.busy) <= COLD_START) {
+              await Promise.race([own.busy.over, new Promise((resolve) => setTimeout(resolve, 100))]);
+              continue;
+            }
+            const next = prepareSpare(src, config);
+            await Promise.race([own.busy.over, next.isWarm]);
+            if (drawing === job && drawer === own && own.busy && spare === next) { closeDrawer(own); openDrawer(); }
+            continue;
+          }
+          const given = giveTo(own, id, src, config, job);
+          setTimeout(() => { if (own.busy === given) prepareSpare(src, config); }, COLD_START);
+          return;
+        }
+      };
+      send().catch(() => job.resolve(null));
+    });
+  }
+
+  // As long as the last drawing took is the best guess. One that has taken longer may take as long again.
+  function timeLeft(job) {
+    const spent = performance.now() - job.since;
+    return spent < lastDrawerMs ? lastDrawerMs - spent : spent;
+  }
+
+  // Ends a worker, also in the middle of a drawing.
+  function closeDrawer(own) {
+    if (own.worker) own.worker.terminate();
+    if (drawer === own) drawer = null;
+    if (spare === own) spare = null;
+    const job = own.busy;
+    own.busy = null;
+    if (job) job.finish();
+  }
+
+  // Gives up the drawing that nobody waits for any more. When no other one follows in a worker, it is
+  // ended after a moment.
+  function stopDrawing() {
+    if (!drawing) return;
+    const stopped = drawing;
+    drawing = null;
+    const own = drawer;
+    const job = own && own.busy;
+    if (job) setTimeout(() => { if (own.busy === job && !drawing) closeDrawer(own); }, PATIENCE);
+    stopped.reject(CANCELLED);
+  }
+
+  // A new worker takes most of a second to start and to load ELK, and is slow at first. While drawings
+  // take really long, a second one is kept that has that behind it.
+  function prepareSpare(src, config) {
+    clearTimeout(spareTimer);
+    spareTimer = setTimeout(() => { if (spare) closeDrawer(spare); }, SPARE_FOR);
+    if (spare) return spare;
+    const own = spare = makeDrawer();
+    // Enough of a layout for the browser to have compiled what matters.
+    const practice = 'flowchart LR\n' + Array.from({ length: 60 }, (_, i) => `  n${i} --> n${(i * 7 + 1) % 60} & n${(i * 7 + 14) % 60}`).join('\n');
+    own.isWarm = own.ready.then(() => giveTo(own, 'ms-warm', practice, usesElk(src, config) ? { ...config, layout: 'elk' } : config).over);
+    own.isWarm.catch(() => {});
+    return own;
+  }
+
+  const usesElk = (src, config) => config.layout === 'elk' || /\belk\b/.test(src);
+  function isForDrawer(src, config) {
+    if (drawerFails || !hasMermaid) return false;
+    if (config.htmlLabels) return false;   // only a page can measure HTML
+    if (src.length < DRAWER_FROM && !usesElk(src, config)) return false;
+    try { return !['json', 'yaml'].includes(mermaid.detectType(src)); } catch (_) { return false; }   // these fold, on the page
   }
 
   /* ============================================================
@@ -2201,11 +2460,12 @@ flowchart LR
      ============================================================ */
   // In a page made by build-MermaiDaC.bat, the engine and the icon packs are inert script
   // blocks: gzipped, in Base64.
-  async function unpackText(block) {
-    const bytes = Uint8Array.from(atob(block.textContent.trim()), (c) => c.charCodeAt(0));
+  async function unpackBase64(packed) {
+    const bytes = Uint8Array.from(atob(packed.trim()), (c) => c.charCodeAt(0));
     const unzipped = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
     return new Response(unzipped).text();
   }
+  const unpackText = (block) => unpackBase64(block.textContent);
 
   // Mermaid is a set of ES modules that load each other, the lazy ones on first use. In a built
   // page they are one block: a line of [path, length] pairs, then their texts. The build gave
@@ -2219,10 +2479,12 @@ flowchart LR
       const text = await unpackText(block);
       const lineEnd = text.indexOf('\n');
       const imports = {};
+      engineSources = new Map();
       let at = lineEnd + 1;
       for (const [path, length] of JSON.parse(text.slice(0, lineEnd))) {
-        const source = new Blob([text.slice(at, at + length)], { type: 'text/javascript' });
-        imports[block.dataset.base + path] = URL.createObjectURL(source);
+        const source = text.slice(at, at + length);
+        imports[block.dataset.base + path] = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+        engineSources.set(block.dataset.base + path, source);
         at += length;
       }
       if (at !== text.length) throw new Error('the engine inside this page is damaged');
@@ -2932,9 +3194,17 @@ flowchart LR
   // Draws a changed copy of the source, and tells which shapes went and which came. Null if it can't.
   async function tryDrawing(text) {
     const id = 'ms-try';
+    const src = code.value;
     let svg;
     try {
-      svg = await enqueue(async () => {
+      let drawn = null;
+      while (isForDrawer(text, chosenConfig())) {
+        // The preview goes first. When it overtakes this one, this one is drawn again after it.
+        while (drawing) await drawing.over;
+        try { drawn = await drawInDrawer(id, text, fullConfig()); break; }
+        catch (e) { if (e !== CANCELLED || code.value !== src) throw e; }
+      }
+      svg = drawn ? drawn.svg : await enqueue(async () => {
         applyConfig();
         try { return (await mermaid.render(id, text)).svg; } finally { cleanupRenderNodes(id); }
       });

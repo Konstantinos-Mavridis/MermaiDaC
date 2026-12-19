@@ -138,6 +138,7 @@ try {
         $started = $clock.ElapsedMilliseconds
         $count = 0
         $failed = @()
+        $notes = @()
         Open-Page $blank "?before=$($test.index)"
         [void](Get-Answer "location.search === '?before=$($test.index)' && document.readyState === 'complete'" "mermaidacTests.prepare($($test.index))")
         for ($step = 0; $step -lt $test.steps -and -not $failed; $step++) {
@@ -148,6 +149,7 @@ try {
             foreach ($result in @((Get-Answer "location.search === '?test=$($test.index)' && mermaidacTests.step === $step" 'mermaidacTests.run()') | ForEach-Object { $_ })) {
                 $count++
                 if ($result.error) { $failed += "$($result.name): $($result.error)" }
+                if ($result.note) { $notes += "$($result.name): $($result.note)" }
             }
         }
         $checks += $count
@@ -160,6 +162,7 @@ try {
                 if ($env:GITHUB_ACTIONS) { Write-Host "::error title=$($test.name)::$($text -replace '%', '%25' -replace '\r?\n', '%0A')" }
             }
         } else { Write-Host "  ok      $line" }
+        foreach ($text in $notes) { Write-Host "            $text" }   # what was measured
     }
 } catch {
     $stopped = "$_"
