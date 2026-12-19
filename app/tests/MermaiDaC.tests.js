@@ -1285,6 +1285,72 @@
     }
   });
 
+  // Clicks the texts themselves, wherever they are. Looking for a point that works, as `pointOn` does,
+  // would miss a text that lies over its field and doesn't belong to it.
+  const ownerOf = (el) => {
+    const twins = new Map([...drawing().querySelectorAll('[data-ast][data-id]')].reverse().map((e) => [e.dataset.id, e.dataset.ast]));
+    for (let up = el; up && up.id !== 'output'; up = up.parentElement) {
+      const id = up.dataset.ast || twins.get(up.dataset.id);
+      if (id) return id;
+    }
+    return '';
+  };
+  const texts = () => [...drawing().querySelectorAll('text, foreignObject')].filter((el) => squeeze(el.textContent) && !el.querySelector('text') && el.getBoundingClientRect().width > 0);
+  // Near the start, the middle and the end of a text, also when it is turned.
+  const across = (el) => {
+    const b = el.getBBox();
+    return [.1, .5, .9].map((part) => { const p = new DOMPoint(b.x + b.width * part, b.y + b.height / 2).matrixTransform(el.getScreenCTM()); return [p.x, p.y]; });
+  };
+  const holds = (box, [x, y]) => x > box.left && x < box.right && y > box.top && y < box.bottom;
+
+  for (const mode of ['dark', 'light']) {
+    test(`Navigation: clicks on texts, ${mode} mode`, still(mode), async (check) => {
+      await ready();
+      // What floats over the canvas would get some of the clicks.
+      document.head.appendChild(document.createElement('style')).textContent = '.zoombar, .shape-tools, #toasts { display: none !important; }';
+      for (const id of Object.keys(TEMPLATES)) {
+        await check(id, async () => {
+          await openTemplate(id);
+          const fields = [...drawing().querySelectorAll('rect')].map((el) => [ownerOf(el), el.getBoundingClientRect()]).filter(([owner]) => owner);
+          const missed = [];
+          for (const text of texts()) {
+            const owner = ownerOf(text);
+            for (const point of across(text)) {
+              const allowed = new Set([owner, ...fields.filter(([, box]) => holds(box, point)).map(([o]) => o)].filter(Boolean));
+              if (!allowed.size) continue;   // a title or a scale, for instance: in no field
+              cursorAt(source().slice(0, 1));
+              clickAt(point);
+              const lit = glowing();
+              // A link can run across a text, and is drawn over it.
+              if (!selected().trim() || !lit.length || (!allowed.has(lit[0]) && !/>/.test(lit[0]))) missed.push(`"${text.textContent.trim().slice(0, 24)}" (lights ${lit.join() || 'nothing'})`);
+            }
+          }
+          equal([...new Set(missed)], [], 'the texts that lead nowhere or elsewhere');
+        });
+      }
+      await check('every point of a packet field selects the same line', async () => {
+        await openTemplate('packet');
+        const fields = [...drawing().querySelectorAll('rect[data-ast]')];
+        const lines = source().split('\n');
+        equal(fields.length, 10, 'the number of fields');
+        for (const field of fields) {
+          const box = field.getBoundingClientRect();
+          const label = texts().find((t) => holds(box, across(t)[1]));
+          ok(label, `${field.dataset.ast} has no label`);
+          const found = new Set();
+          const corners = [[.04, .12], [.96, .12], [.5, .5], [.04, .88], [.96, .88]].map(([a, b]) => [box.left + box.width * a, box.top + box.height * b]);
+          for (const point of [...across(label), ...corners]) {
+            cursorAt('packet');
+            clickAt(point);
+            found.add(`${marked().join()}: ${selected()}`);
+          }
+          const line = lines.findIndex((l) => l.includes(`"${label.textContent.trim()}"`)) + 1;
+          equal([...found], [`${line}: ${lines[line - 1].trim()}`], `what "${label.textContent.trim()}" leads to`);
+        }
+      });
+    });
+  }
+
   for (const mode of ['dark', 'light']) {
     test(`Navigation: from the diagram, ${mode} mode`, still(mode), async (check) => {
       await ready();

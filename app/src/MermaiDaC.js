@@ -2586,10 +2586,15 @@ flowchart LR
     return found.find((p) => p.declares) || found.reduce((best, p) => (best && best.end - best.start >= p.end - p.start ? best : p), null);
   }
 
+  // The topmost shape at a point. Some texts, such as those of packet fields, lie over their shape
+  // without belonging to it: then what is beneath counts.
   function shapeAt(x, y) {
-    for (let el = document.elementFromPoint(x, y); el && el !== outEl && outEl.contains(el); el = el.parentElement) {
-      const id = el.dataset.ast || links.twins.get(el.dataset.id);
-      if (id && links.places.get(id).length) return id;
+    for (const top of document.elementsFromPoint(x, y)) {
+      if (!outEl.contains(top)) continue;
+      for (let el = top; el && el !== outEl; el = el.parentElement) {
+        const id = el.dataset.ast || links.twins.get(el.dataset.id);
+        if (id && links.places.get(id).length) return id;
+      }
     }
     return '';
   }

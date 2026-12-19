@@ -453,7 +453,7 @@ kbd:empty { display: none; }
 .stage { position: absolute; top: 0; left: 0; transform-origin: 0 0; transition: opacity .2s, filter .2s; }
 #output { line-height: 0; }
 #output svg { display: block; }
-#output [data-ast], #output .edgeLabel { cursor: pointer; }
+#output [data-ast], #output .edgeLabel, #output .packetLabel, #output .radarAxisLabel { cursor: pointer; }
 .viewport.panning #output * { cursor: inherit; }
 .canvas.is-stale .stage { opacity: .36; filter: saturate(.5); }
 .busy { position: absolute; top: 0; left: 0; right: 0; height: 2px; overflow: hidden; z-index: 3; opacity: 0; transition: opacity .2s; pointer-events: none; }
