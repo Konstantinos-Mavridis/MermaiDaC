@@ -908,6 +908,8 @@ flowchart LR
     if (typeof s.fileId === 'string') state.fileId = s.fileId;
     state.fromFile = s.fromFile === true;
     state.savedToDisk = s.savedToDisk === true;
+    // Whether it arrived is as open after a restart as before.
+    if (typeof s.unsureDownload === 'string' && s.unsureDownload) { state.downloadedText = code.value; state.downloadedName = s.unsureDownload; }
     if (s.uiTheme === 'light' || s.uiTheme === 'dark') state.uiTheme = s.uiTheme;
     const fits = (id, mode) => THEME_BY_ID.has(id) && !!THEME_BY_ID.get(id).dark === (mode === 'dark');
     if (s.mermaidThemes && typeof s.mermaidThemes === 'object') {
@@ -952,7 +954,8 @@ flowchart LR
         fileName: state.fileName,
         fileId: state.fileId,
         fromFile: state.fromFile,
-        savedToDisk: state.savedToDisk && !isDownloadUnsure(),
+        savedToDisk: state.savedToDisk,
+        unsureDownload: isDownloadUnsure() ? state.downloadedName : '',
         uiTheme: state.uiTheme,
         mermaidTheme: state.theme,
         mermaidThemes: state.themes,
@@ -1246,16 +1249,27 @@ flowchart LR
     });
   }
 
-  // Resolves true when it is safe to replace the editor content.
+  // Resolves true when it is safe to replace the editor content: without a question only when a copy
+  // is known to be in a file. The draft in this browser doesn't count, as it is replaced too.
   async function confirmDiscard(action) {
-    const unsure = draftFailing() && isDownloadUnsure();
-    if ((!isDirty() && !unsure) || !code.value.trim()) return true;
+    if (!code.value.trim()) return true;
+    if (isDownloadUnsure()) {
+      const isThere = await confirmDialog({
+        title: `Is “${state.downloadedName}” in your downloads?`,
+        body: `The browser doesn’t say whether a download was blocked or cancelled. ${action} will replace this diagram, and this may be the only copy.`,
+        ok: 'It’s there, go on'
+      });
+      if (isThere) confirmDownload();
+      return isThere;
+    }
+    const isGone = state.linkLost === 'missing' && !isSafeElsewhere();
+    if (!isDirty() && !isGone) return true;
     return confirmDialog({
-      title: 'Discard unsaved changes?',
-      body: unsure
-        ? `“${state.downloadedName}” may not have reached your downloads, and the draft is not saved anywhere else. ${action} will replace it.`
+      title: isGone ? 'Discard this diagram?' : 'Discard unsaved changes?',
+      body: isGone
+        ? `The file of “${state.fileName}” is no longer where it was. ${action} will replace this diagram, and this may be the only copy.`
         : `“${state.fileName}” has edits that are not saved to a file. ${action} will replace them.`,
-      ok: 'Discard changes'
+      ok: isGone ? 'Discard it' : 'Discard changes'
     });
   }
 
@@ -4197,7 +4211,15 @@ flowchart LR
     download(new Blob([text], { type: 'text/plain;charset=utf-8' }), name);
     if (!isSafeElsewhere()) { state.downloadedText = text; state.downloadedName = name; }
     updateDocMeta();
+    persist();
     toast(`Downloading ${name}`, 'info');
+  }
+
+  // The user has seen the file.
+  function confirmDownload() {
+    state.copiedText = state.downloadedText;
+    updateDocMeta();
+    persist();
   }
 
   // Asks where to put the text, and writes it there. Resolves to the file, to null when the user
@@ -4229,8 +4251,7 @@ flowchart LR
   }
   $('draft-copy').addEventListener('click', saveCopy);
   $('draft-got').addEventListener('click', () => {
-    state.copiedText = state.downloadedText;
-    updateDocMeta();
+    confirmDownload();
     code.focus({ preventScroll: true });   // the button is gone
   });
   $('draft-retry').addEventListener('click', () => {
@@ -4861,11 +4882,11 @@ flowchart LR
   const onlyStartOpen = () => modals.length === 1 && isModalOpen(startModal);
   function describeDraft() {
     const lines = code.value.split('\n').length;
-    const unsaved = state.fromFile ? ', with changes that are not in its file' : ', not saved to a file';
+    const unsaved = isDownloadUnsure() ? ', and its download may not have arrived' : state.fromFile ? ', with changes that are not in its file' : ', not saved to a file';
     const link = state.recovered ? '. Save still goes to the file.' : state.linkLost ? '. It is no longer linked to the file.' : '';
     $('start-continue').textContent = state.returning ? `Continue with “${state.fileName}”` : 'Explore the example';
     $('start-continue-sub').textContent = state.returning
-      ? `Your draft in this browser: ${lines} line${lines === 1 ? '' : 's'}${isDirty() ? unsaved : ''}${link}`
+      ? `Your draft in this browser: ${lines} line${lines === 1 ? '' : 's'}${isDirty() || isDownloadUnsure() ? unsaved : ''}${link}`
       : 'A flowchart of an API gateway, ready to edit';
   }
   function openStart() {

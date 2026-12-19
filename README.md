@@ -67,7 +67,7 @@ You need a current desktop browser. Each release is tested in Microsoft Edge. In
 **Private by design**
 
 - The editor makes no network requests of its own, and has no tracking
-- Your draft and settings stay in your browser's local storage, and the link to your file in its IndexedDB. If the browser can't keep your draft, the editor says so until it can or until a copy is safe. A download that may have been blocked or cancelled doesn't count until you say it arrived.
+- Your draft and settings stay in your browser's local storage, and the link to your file in its IndexedDB. If the browser can't keep your draft, the editor says so until it can or until a copy is safe. A download that may have been blocked or cancelled doesn't count until you say it arrived, and no other document takes its place without asking you first.
 - The online version is the same file, hosted on GitHub Pages: your diagrams are not uploaded, but GitHub can log visits, as any web host can
 
 ## Keyboard shortcuts

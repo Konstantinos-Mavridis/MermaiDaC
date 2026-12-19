@@ -670,6 +670,138 @@
     });
   });
 
+  // Every way to replace the document, after a download that nothing is known about.
+  const WAYS = {
+    'New diagram': () => command('file.new'),
+    'Open': () => command('file.open'),
+    'a dropped file': () => {
+      const data = new DataTransfer();
+      data.items.add(new File([flow('Dropped')], 'dropped.mmd'));
+      window.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+    },
+    'a template': () => { $('btn-templates').click(); document.querySelector('#tpl-grid [data-tpl="pie"]').click(); }
+  };
+  const noPickers = () => { window.showSaveFilePicker = undefined; window.showOpenFilePicker = undefined; };
+  const asked = () => until(() => isOpen('modal-confirm'), 'the question');
+  const closeAll = async () => { for (let i = 0; i < 3 && document.querySelector('.modal:not([hidden])'); i++) { press('Escape'); await wait(20); } };
+  // With a label long enough not to fit into a storage that is full.
+  const work = (label) => flow(label) + `\n  %% ${'x'.repeat(3000)}`;
+
+  for (const storage of ['working', 'failing']) {
+    test(`Replacing: an unconfirmed download, storage ${storage}`, { before: noPickers }, async (check) => {
+      if (storage === 'failing') await fillStorage(); else { await ready(); await closeAll(); }
+      const expectStorage = async () => {
+        const label = storage === 'failing' ? 'Draft could not be saved' : 'Draft saved locally';
+        await until(() => $('st-save').textContent === label, `the status "${label}"`);
+      };
+      for (const [way, act] of Object.entries(WAYS)) {
+        await check(`${way} asks first`, async () => {
+          const mine = work(`Only copy, ${way}`);
+          await type(mine);
+          equal((await output(() => $('btn-save').click(), 'the download')).text, mine, 'the download');
+          await expectStorage();
+          equal($('st-doc').textContent, 'Sent to downloads', 'the status');
+          act();
+          await asked();
+          ok(/Is \u201cdiagram\.mmd\u201d in your downloads\?/.test($('confirm-title').textContent), `it asks "${$('confirm-title').textContent}"`);
+          equal(document.activeElement.id, 'confirm-cancel', 'the button that Enter presses');
+          $('confirm-cancel').click();
+          await wait(50);
+          equal([source() === mine, $('doc-name').textContent], [true, 'diagram.mmd'], 'the document after Cancel');
+          await closeAll();
+          act();
+          await asked();   // an answer that was not given is asked for again
+          press('Escape');
+          await wait(50);
+          equal(source() === mine, true, 'the document being there after Escape');
+          await closeAll();
+        });
+      }
+      await check('a copy of edited work asks as well', async () => {
+        const mine = work('Copied, not saved');
+        await type(mine);
+        clearToasts();
+        $('cmd-btn').click();
+        $('cmd-input').value = 'Save a copy';
+        $('cmd-input').dispatchEvent(new Event('input', { bubbles: true }));
+        await output(() => document.querySelector('#cmd-list .cmd').click(), 'the copy');
+        command('file.new');
+        await asked();
+        $('confirm-cancel').click();
+        await wait(50);
+        equal(source() === mine, true, 'the document being there');
+      });
+      await check('it goes on when the file has arrived', async () => {
+        await type(work('Arrived'));
+        await output(() => $('btn-save').click(), 'the download');
+        command('file.new');
+        await asked();
+        await rendered(() => $('confirm-ok').click());
+        ok(/Decision/.test(source()), 'there is no new diagram');
+        command('file.new');
+        await wait(50);
+        equal(isOpen('modal-confirm'), false, 'the question about a document that is untouched');
+      });
+      await check('edits made after the download ask as edits', async () => {
+        await type(work('First'));
+        await output(() => $('btn-save').click(), 'the download');
+        await type(work('Second'));
+        command('file.new');
+        await asked();
+        equal($('confirm-title').textContent, 'Discard unsaved changes?', 'the question');
+        $('confirm-cancel').click();
+      });
+    });
+  }
+
+  test('Replacing: an unconfirmed download, after a restart', { saved: {}, before: noPickers }, async (check) => {
+    await ready();
+    await type(work('Before the restart'));
+    await output(() => $('btn-save').click(), 'the download');
+    await until(() => $('st-save').textContent === 'Draft saved locally' && saved().code === source(), 'the draft to be saved');
+  }, async (check) => {
+    await ready();
+    await check('it still asks, under the name of the download', async () => {
+      equal([source() === work('Before the restart'), $('st-doc').textContent], [true, 'Sent to downloads'], 'the document');
+      command('file.new');
+      await asked();
+      ok(/\u201cdiagram\.mmd\u201d/.test($('confirm-title').textContent), `it asks "${$('confirm-title').textContent}"`);
+      $('confirm-cancel').click();
+      await wait(50);
+      equal(source() === work('Before the restart'), true, 'the document being there');
+    });
+  }, async (check) => {
+    await ready();
+    await check('a second restart changes nothing, and the answer is kept', async () => {
+      $('btn-templates').click();
+      document.querySelector('#tpl-grid [data-tpl="pie"]').click();
+      await asked();
+      await rendered(() => $('confirm-ok').click());
+      equal($('doc-name').textContent, 'pie.mmd', 'the document');
+      await until(() => $('st-save').textContent === 'Draft saved locally', 'the draft to be saved');
+    });
+  }, async (check) => {
+    await ready();
+    await check('the next document is not in doubt', async () => {
+      command('file.new');
+      await wait(50);
+      equal([isOpen('modal-confirm'), $('doc-name').textContent], [false, 'diagram.mmd'], 'the question, and the document');
+    });
+  });
+
+  test('Replacing: a file that is certain', { saved: {}, before: () => {
+    window.showSaveFilePicker = async () => ({ name: 'sure.mmd', createWritable: async () => ({ write: async () => {}, close: async () => {} }) });
+  } }, async (check) => {
+    await ready();
+    await check('no question after the file was written', async () => {
+      await type(work('Written'));
+      $('btn-save').click();
+      await until(() => $('st-doc').textContent === 'Saved to file', 'the file');
+      await rendered(() => command('file.new'));
+      equal([isOpen('modal-confirm'), $('doc-name').textContent], [false, 'diagram.mmd'], 'the question, and the document');
+    });
+  });
+
   test('Draft: storage is blocked', {
     before: () => Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('Access is denied', 'SecurityError'); } })
   }, async (check) => {
@@ -969,6 +1101,34 @@
       $('link-save').click();
       await inFile(flow('Three'));
       equal([disk.picked, linkNotice()], [1, null], 'the result of saving again');
+    });
+  });
+
+  test('Files: the text of a file that is gone', onDisk, async (check) => {
+    await begin();
+    await type(flow('Last copy'));
+    save();
+    await inFile(flow('Last copy'));
+    await until(() => $('st-save').textContent === 'Draft saved locally' && saved().code === source(), 'the draft to be saved');
+    disk.remove('plan.mmd');
+  }, async (check) => {
+    await begin();
+    await check('it is not replaced without a question', async () => {
+      equal($('st-doc').textContent, 'Saved to file', 'the status before');
+      save();
+      await until(linkNotice, 'the notice');
+      command('file.new');
+      await asked();
+      equal($('confirm-title').textContent, 'Discard this diagram?', 'the question');
+      $('confirm-cancel').click();
+      await wait(50);
+      equal(source(), flow('Last copy'), 'the document');
+    });
+    await check('once it is in a file again, there is nothing to ask', async () => {
+      $('link-save').click();
+      await inFile(flow('Last copy'));
+      await rendered(() => command('file.new'));
+      equal([isOpen('modal-confirm'), $('doc-name').textContent], [false, 'diagram.mmd'], 'the question, and the document');
     });
   });
 
