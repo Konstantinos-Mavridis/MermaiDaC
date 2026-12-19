@@ -3030,6 +3030,12 @@ flowchart LR
       const to = from + (m ? m[2].length : words.length);
       return to > from && !src.slice(from, to).includes('\n') ? { start: from, end: to } : null;
     };
+    if (node.dataRange) {   // A@{ shape: doc, label: "Order" }
+      const data = src.slice(node.dataRange.start, node.dataRange.end);
+      const m = /(\blabel:\s*(["']))([^\n]*?)\2/.exec(data) || /(\blabel:\s*)()([^\s"',}][^,}\n]*)/.exec(data);
+      const start = m ? node.dataRange.start + m.index + m[1].length : 0;
+      if (m && m[3].trim()) return { start, end: start + m[3].trimEnd().length };
+    }
     if (node.macro) {   // C4 has its labels in quotes, among other arguments
       const quoted = /"([^"\n]+)"/.exec(text);
       return quoted ? { start: node.range.start + quoted.index + 1, end: node.range.start + quoted.index + 1 + quoted[1].length } : null;
@@ -5001,20 +5007,56 @@ flowchart LR
   }
 
   /* ============================================================
-     TEMPLATE GALLERY
+     TEMPLATES & PATTERNS
      ============================================================ */
+  // The window has two pages: the library, as cards under tabs and pills, and the details of one card.
   const tplModal = $('modal-templates');
   const tplGrid = $('tpl-grid');
   const tplSearch = $('tpl-search');
-  const thumbCache = new Map();   // template id -> svg markup (null when it failed)
-  let thumbKey = '';
+  const tplForm = $('tpl-params');
+  const thumbCache = new Map();   // mode and item -> svg markup (null when it failed)
   let thumbGen = 0;
+  let detail = null;              // the card whose details are shown: { item, raw, reuse, frame, built, isBusy }
+  const typed = new Map();        // what was typed for the parameters of a pattern, until the page is closed
 
-  function paintThumb(id) {
-    if (!thumbCache.has(id)) return;
-    const box = tplGrid.querySelector(`[data-tpl="${id}"] .tpl-thumb`);
-    if (!box) return;
-    const markup = thumbCache.get(id);
+  // The kinds of diagram that patterns write, and Mermaid's types that each can go into.
+  const KINDS = {
+    flow: { label: 'Flowchart', name: 'a flowchart', types: FLOWS },
+    class: { label: 'Class', name: 'a class diagram', types: ['classDiagram'] },
+    sequence: { label: 'Sequence', name: 'a sequence diagram', types: ['sequence'] },
+    c4: { label: 'C4', name: 'a C4 diagram', types: ['c4'] }
+  };
+
+  // Items: { key, id, title, desc, tag, code }, and `pattern` when it has parameters.
+  const LIBRARY = [
+    { id: 'templates', label: 'Diagram types', noun: 'templates', groups: GROUPED_TEMPLATES.map((g) => ({ label: g.label, items: g.templates.map((t) => ({ ...t, key: t.id })) })) },
+    ...PatternLibrary.COLLECTIONS.map((c) => ({
+      id: c.id, label: c.label, tip: c.tip, noun: 'patterns',
+      groups: c.groups.map((g) => ({
+        label: g.label,
+        items: g.patterns.map((p) => ({
+          key: 'pattern/' + p.id, id: p.id, title: p.title, desc: p.desc, pattern: p,
+          get tag() { return KINDS[PatternLibrary.build(p).kind].label; },
+          get code() { return PatternLibrary.build(p).text; }
+        }))
+      }))
+    }))
+  ];
+  const ITEMS = new Map(LIBRARY.flatMap((tab) => tab.groups.flatMap((g) => g.items.map((item) => [item.key, item]))));
+  let tplTab = LIBRARY[0];
+  let tplFamily = 'all';
+
+  /* ---------- Previews ---------- */
+  // Previews are there to compare diagrams, so they don't follow the theme, look and layout chosen for
+  // the diagram that is open: they always have the design that is the clearest when it is small.
+  const previewConfig = () => ({ theme: state.uiTheme === 'dark' ? 'dark' : 'default', look: 'classic', layout: DEFAULT_LAYOUT, htmlLabels: false });
+  const drawPreview = (id, text, isWanted) => enqueue(async () => {
+    if (!isWanted()) throw CANCELLED;
+    applyConfig(previewConfig());
+    try { return (await mermaid.render(id, text)).svg; } finally { cleanupRenderNodes(id); }
+  });
+
+  function showPreview(box, markup) {
     box.classList.remove('is-loading');
     if (!markup) { box.innerHTML = icon('image'); return; }
     box.innerHTML = markup;
@@ -5025,32 +5067,105 @@ flowchart LR
     svg.setAttribute('height', '100%');
     svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
     svg.setAttribute('aria-hidden', 'true');
+    // As large as it fits, but a small diagram isn't blown up.
+    const size = svg.viewBox.baseVal;
+    if (size && size.width) { svg.style.maxWidth = `min(100%, ${size.width * 1.4}px)`; svg.style.maxHeight = `min(100%, ${size.height * 1.4}px)`; }
+  }
+  const thumbKey = (key) => state.uiTheme + ':' + key;
+  function paintThumb(key) {
+    const box = thumbCache.has(thumbKey(key)) && tplGrid.querySelector(`[data-tpl="${key}"] .tpl-thumb`);
+    if (box) showPreview(box, thumbCache.get(thumbKey(key)));
   }
 
-  // The families with the templates that match the filter. A family's name matches all of it,
+  // Draws the previews of the cards one at a time, those in view first. A newer call takes over, and
+  // closing the window ends it.
+  async function loadThumbs() {
+    if (!hasMermaid) return;
+    const gen = ++thumbGen;
+    const isWanted = () => gen === thumbGen;
+    for (;;) {
+      const left = [...tplGrid.querySelectorAll('.tpl')].filter((c) => !thumbCache.has(thumbKey(c.dataset.tpl)));
+      if (!left.length) return;
+      const box = tplGrid.getBoundingClientRect();
+      const isInView = (c) => { const r = c.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; };
+      const item = ITEMS.get((left.find(isInView) || left[0]).dataset.tpl);
+      const key = thumbKey(item.key);
+      let markup = null;
+      try { markup = await drawPreview(`ms-thumb-${gen}-${item.id}`, item.code, isWanted); } catch (err) { if (err === CANCELLED) return; }
+      thumbCache.set(key, markup);
+      if (!isWanted()) return;
+      paintThumb(item.key);
+    }
+  }
+
+  /* ---------- The library ---------- */
+  // The families of a tab with the items that match the filter. A family's name matches all of it,
   // from the start of a word, so "charts" finds Charts and not Flowcharts.
-  function matchingGroups() {
+  function matchingGroups(tab = tplTab, family = tplFamily) {
     const q = tplSearch.value.trim().toLowerCase();
-    return GROUPED_TEMPLATES
-      .filter((g) => tplFamily === 'all' || g.label === tplFamily)
+    return tab.groups
+      .filter((g) => family === 'all' || g.label === family)
       .map((g) => {
-        const family = ` ${g.label.toLowerCase()}`.includes(` ${q}`);
-        return { label: g.label, templates: g.templates.filter((t) => !q || family || `${t.title} ${t.tag} ${t.desc}`.toLowerCase().includes(q)) };
+        const isFamily = ` ${g.label.toLowerCase()}`.includes(` ${q}`);
+        return { label: g.label, items: g.items.filter((t) => !q || isFamily || `${t.title} ${t.tag} ${t.desc}`.toLowerCase().includes(q)) };
       })
-      .filter((g) => g.templates.length);
+      .filter((g) => g.items.length);
   }
-  const matchingTemplates = () => matchingGroups().flatMap((g) => g.templates);
+  const countIn = (groups) => groups.reduce((n, g) => n + g.items.length, 0);
 
-  // The family pills above the grid: All, then one per family, each with its template count.
+  // The tabs count what matches the filter, so that a search also shows where else there is something.
+  const tplTabs = $('tpl-tabs');
   const tplPills = $('tpl-pills');
-  let tplFamily = 'all';
+  function renderTemplateTabs() {
+    tplTabs.innerHTML = LIBRARY.map((tab) => {
+      const n = countIn(matchingGroups(tab, 'all'));
+      return `<button type="button" role="radio" aria-checked="${tab === tplTab}" data-tab="${tab.id}"${tab.tip ? ` data-tip="${esc(tab.tip)}"` : ''}${n ? '' : ' class="is-none"'}>${esc(tab.label)}<span>${n}</span></button>`;
+    }).join('');
+  }
+  // The family pills above the grid: All, then one per family, each with its count.
   function renderTemplatePills() {
-    const total = GROUPED_TEMPLATES.reduce((n, g) => n + g.templates.length, 0);
-    const pills = [{ value: 'all', label: 'All', count: total }, ...GROUPED_TEMPLATES.map((g) => ({ value: g.label, label: g.label, count: g.templates.length }))];
+    const pills = [{ value: 'all', label: 'All', count: countIn(tplTab.groups) }, ...tplTab.groups.map((g) => ({ value: g.label, label: g.label, count: g.items.length }))];
     tplPills.innerHTML = pills.map((p) =>
       `<button type="button" class="tpl-pill" role="radio" aria-checked="${p.value === tplFamily}" data-family="${esc(p.value)}">${esc(p.label)}<span>${p.count}</span></button>`
     ).join('');
   }
+
+  function renderTemplateGrid() {
+    const groups = matchingGroups();
+    if (groups.length) {
+      tplGrid.innerHTML = groups.map((g) =>
+        `<h3 class="tpl-group">${esc(g.label)}<span>${g.items.length}</span></h3>`
+        + g.items.map((t) =>
+          `<button type="button" class="tpl" data-tpl="${t.key}">`
+          + '<span class="tpl-thumb is-loading"></span>'
+          + `<span class="tpl-meta"><span class="tpl-top"><span class="tpl-title">${esc(t.title)}</span><span class="tpl-tag">${esc(t.tag)}</span></span>`
+          + `<span class="tpl-desc">${esc(t.desc)}</span></span></button>`
+        ).join('')
+      ).join('');
+      for (const g of groups) for (const t of g.items) paintThumb(t.key);
+    } else {
+      const where = tplFamily !== 'all' ? tplFamily : tplTab.label;
+      const others = LIBRARY.map((tab) => [tab, countIn(matchingGroups(tab, 'all'))]).filter(([, n]) => n);
+      tplGrid.innerHTML = `<div class="tpl-none">No ${tplTab.noun} in ${esc(where)} match “${esc(tplSearch.value.trim())}”`
+        + (others.length ? `<span>${others.map(([tab, n]) => `<button type="button" class="btn btn-soft" data-tab="${tab.id}">${n} in ${esc(tab.label)}</button>`).join('')}</span>` : '') + '</div>';
+    }
+    loadThumbs();
+  }
+
+  function chooseTab(id) {
+    tplTab = LIBRARY.find((tab) => tab.id === id);
+    tplFamily = 'all';
+    renderTemplateTabs();
+    renderTemplatePills();
+    renderTemplateGrid();
+    tplGrid.scrollTop = 0;
+  }
+  tplTabs.addEventListener('click', (e) => {
+    const tab = e.target instanceof Element ? e.target.closest('[data-tab]') : null;
+    if (!tab || tab.dataset.tab === tplTab.id) return;
+    chooseTab(tab.dataset.tab);
+    tplTabs.querySelector('[aria-checked="true"]').focus({ preventScroll: true });
+  });
   tplPills.addEventListener('click', (e) => {
     const pill = e.target instanceof Element ? e.target.closest('.tpl-pill') : null;
     if (!pill || pill.dataset.family === tplFamily) return;
@@ -5059,94 +5174,223 @@ flowchart LR
     renderTemplateGrid();
     tplGrid.scrollTop = 0;
   });
+  tplSearch.addEventListener('input', () => { renderTemplateTabs(); renderTemplateGrid(); });
+  tplSearch.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== 'ArrowDown') return;
+    const card = tplGrid.querySelector('.tpl');
+    if (!card) return;
+    e.preventDefault();
+    if (e.key === 'Enter') showDetail(ITEMS.get(card.dataset.tpl));
+    else card.focus();
+  });
+  tplGrid.addEventListener('click', (e) => {
+    const hit = e.target instanceof Element ? e.target.closest('.tpl, [data-tab]') : null;
+    if (!hit) return;
+    if (hit.dataset.tab) { chooseTab(hit.dataset.tab); tplSearch.focus(); } else showDetail(ITEMS.get(hit.dataset.tpl));
+  });
 
-  function renderTemplateGrid() {
-    const groups = matchingGroups();
-    if (!groups.length) {
-      const where = tplFamily === 'all' ? '' : ` in ${tplFamily}`;
-      tplGrid.innerHTML = `<div class="tpl-none">No templates${esc(where)} match “${esc(tplSearch.value.trim())}”</div>`;
-      return;
-    }
-    tplGrid.innerHTML = groups.map((g) =>
-      `<h3 class="tpl-group">${esc(g.label)}<span>${g.templates.length}</span></h3>`
-      + g.templates.map((t) =>
-        `<button type="button" class="tpl" data-tpl="${t.id}">`
-        + '<span class="tpl-thumb is-loading"></span>'
-        + `<span class="tpl-meta"><span class="tpl-top"><span class="tpl-title">${esc(t.title)}</span><span class="tpl-tag">${esc(t.tag)}</span></span>`
-        + `<span class="tpl-desc">${esc(t.desc)}</span></span></button>`
-      ).join('')
-    ).join('');
-    for (const g of groups) for (const t of g.templates) paintThumb(t.id);
+  /* ---------- The details of one ---------- */
+  function showPage(page) {
+    for (const el of tplModal.querySelectorAll('[data-page]')) el.hidden = el.dataset.page !== page;
   }
 
-  // Render previews one at a time; closing the gallery cancels whatever is still pending.
-  async function loadThumbs() {
-    if (!hasMermaid) return;
-    const gen = ++thumbGen;
-    for (const t of GROUPED_TEMPLATES.flatMap((g) => g.templates)) {
-      if (thumbCache.has(t.id)) continue;
-      const id = `ms-thumb-${gen}-${t.id}`;
-      let markup = null;
-      try {
-        markup = await enqueue(async () => {
-          if (gen !== thumbGen) throw CANCELLED;
-          applyConfig();
-          try { return (await mermaid.render(id, t.code)).svg; }
-          finally { cleanupRenderNodes(id); }
-        });
-      } catch (err) {
-        if (err === CANCELLED) return;
+  function showDetail(item) {
+    const { pattern } = item;
+    detail = { item, raw: (pattern && typed.get(item.key)) || {}, reuse: true, frame: true };
+    if (pattern) typed.set(item.key, detail.raw);
+    showPage('detail');
+    $('tpl-heading').textContent = item.title;
+    $('tpl-intro').textContent = item.desc;
+    $('tpl-kind').textContent = item.tag;
+    $('tpl-when').hidden = !pattern;
+    $('tpl-when').lastElementChild.textContent = pattern ? pattern.when : '';
+    $('tpl-new').textContent = pattern ? 'New diagram' : 'Use this template';
+    $('tpl-reuse').checked = $('tpl-frame').checked = true;
+    renderParams();
+    $('tpl-stage').innerHTML = '';
+    $('tpl-stage').classList.add('is-loading');
+    syncDetail();
+    drawDetail();
+    tplForm.parentElement.scrollTop = 0;
+    primaryAction().focus({ preventScroll: true });
+    // The text may have changed just before, and its drawing decides whether this can go into it.
+    const asked = detail;
+    if (pattern && code.value.trim()) isDrawnAsWritten().then(() => { if (detail === asked && !asked.isBusy) syncDetail(); });
+  }
+
+  function showLibrary() {
+    const from = detail && detail.item.key;
+    detail = null;
+    showPage('library');
+    $('tpl-heading').textContent = 'Templates and patterns';
+    $('tpl-intro').textContent = 'The previews have a theme of their own. Your diagram keeps the one you chose.';
+    renderTemplateTabs();
+    renderTemplatePills();
+    renderTemplateGrid();
+    const card = from && tplGrid.querySelector(`[data-tpl="${from}"]`);
+    if (card) { card.scrollIntoView({ block: 'nearest' }); card.focus({ preventScroll: true }); }
+  }
+
+  const DIRECTION = { key: 'direction', label: 'Direction', type: 'choice', options: [['LR', 'Left to right'], ['TB', 'Top to bottom']] };
+  const PARAM_HINTS = { list: 'Separate them with commas', sets: 'One area per line, such as “Sales: CRM, Web shop”' };
+  function renderParams() {
+    const { item: { pattern }, raw } = detail;
+    tplForm.innerHTML = (pattern ? [...pattern.params, DIRECTION] : []).map((p) => {
+      const value = raw[p.key] === undefined ? p.value : raw[p.key];
+      const hint = PARAM_HINTS[p.type] ? `<small>${PARAM_HINTS[p.type]}</small>` : '';
+      if (p.type === 'flag') return `<label class="tpl-check" data-param="${p.key}"><input type="checkbox" data-field="${p.key}"${value ? ' checked' : ''}>${esc(p.label)}</label>`;
+      const field = p.type === 'choice' ? `<select data-field="${p.key}">${p.options.map(([v, label]) => `<option value="${esc(v)}"${v === value ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select>`
+        : p.type === 'sets' ? `<textarea data-field="${p.key}" rows="5" spellcheck="false">${esc(value)}</textarea>`
+          : `<input type="text" data-field="${p.key}" value="${esc(value)}" autocomplete="off" spellcheck="false">`;
+      return `<label class="tpl-param" data-param="${p.key}"><span>${esc(p.label)}</span>${field}${hint}</label>`;
+    }).join('');
+  }
+
+  // What a pattern has to fit in with: the elements of the diagram, by name and by label.
+  function surroundings() {
+    const known = new Map();
+    const { symbols = [] } = shown.parsed;
+    if (detail.reuse && diagramLinks()) {
+      const labels = new Map();
+      for (const [id, places] of links.places) {
+        const [own] = isLink(id) ? [] : usesOf(id);
+        if (!own) continue;
+        known.set(own.name, own.name);
+        for (const p of places) {
+          const at = p.node && labelIn(p.node, shown.src);
+          if (at) labels.set(shown.src.slice(at.start, at.end).replace(/#(quot|35|59);/g, (_, c) => ({ quot: '"', 35: '#', 59: ';' })[c]), own.name);
+        }
       }
-      if (gen !== thumbGen) return;
-      thumbCache.set(t.id, markup);
-      paintThumb(t.id);
+      for (const [label, name] of labels) if (!known.has(label)) known.set(label, name);
     }
+    return { known, taken: symbols.map((s) => s.name), frame: detail.frame };
   }
+
+  // Shows what matters for the parameters as they are now, and whether the pattern fits into the diagram.
+  function syncDetail() {
+    const { item: { pattern, code: text }, raw } = detail;
+    const built = detail.built = pattern ? PatternLibrary.build(pattern, raw) : { text };
+    let note = '';
+    let canInsert = false;
+    if (pattern) {
+      for (const row of tplForm.children) row.hidden = row.dataset.param === 'direction' ? !built.dir : !built.needs.has(row.dataset.param);
+      if (built.dir) tplForm.querySelector('[data-field="direction"]').value = built.dir;
+      $('tpl-kind').textContent = KINDS[built.kind].label;
+      if (code.value.trim()) {
+        if (!isCurrentInput(shown)) note = isCurrentInput(failed) ? 'Your diagram has an error. Once it is fixed, this can be inserted into it.' : '';
+        else if (!KINDS[built.kind].types.includes(shown.type)) note = `This is ${KINDS[built.kind].name}, and yours is of another type, so it can only start a new diagram.`;
+        else {
+          canInsert = true;
+          const { used } = PatternLibrary.build(pattern, raw, surroundings());
+          if (used.length) note = `Links to ${new Intl.ListFormat('en', { type: 'conjunction' }).format(used)} in your diagram.`;
+        }
+      }
+    }
+    $('tpl-reset').hidden = !Object.keys(raw).length;
+    $('tpl-into').hidden = !canInsert;
+    $('tpl-frame').parentElement.hidden = built.kind !== 'flow';
+    $('tpl-insert').hidden = !canInsert;
+    $('tpl-new').className = canInsert ? 'btn btn-soft' : 'btn btn-primary';
+    $('tpl-note').textContent = note;
+    $('tpl-note').classList.remove('is-error');
+  }
+  const primaryAction = () => ($('tpl-insert').hidden ? $('tpl-new') : $('tpl-insert'));
+
+  let detailGen = 0;
+  let detailTimer = 0;
+  async function drawDetail() {
+    clearTimeout(detailTimer);
+    if (!hasMermaid) { showPreview($('tpl-stage'), null); return; }
+    const gen = ++detailGen;
+    const isWanted = () => gen === detailGen && !!detail;
+    let markup = null;
+    try { markup = await drawPreview(`ms-detail-${gen}`, detail.built.text, isWanted); } catch (err) { if (err === CANCELLED) return; }
+    if (isWanted()) showPreview($('tpl-stage'), markup);
+  }
+
+  tplForm.addEventListener('submit', (e) => e.preventDefault());
+  tplForm.addEventListener('input', (e) => {
+    detail.raw[e.target.dataset.field] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+    syncDetail();
+    clearTimeout(detailTimer);
+    detailTimer = setTimeout(() => { if (detail) drawDetail(); }, 120);
+  });
+  $('tpl-reset').addEventListener('click', () => {
+    for (const key of Object.keys(detail.raw)) delete detail.raw[key];
+    renderParams();
+    syncDetail();
+    drawDetail();
+    primaryAction().focus({ preventScroll: true });
+  });
+  for (const option of ['reuse', 'frame']) $('tpl-' + option).addEventListener('change', (e) => { detail[option] = e.target.checked; syncDetail(); });
+
+  async function useTemplate(item, text = item.code) {
+    if (!(await confirmDiscard(`Starting with “${item.title}”`))) return;
+    closeTemplates();
+    loadDocument(text, item.id + '.mmd', null, false);
+    code.focus({ preventScroll: true });
+    toast(`Loaded “${item.title}”`, 'info');
+  }
+
+  // Adds a pattern at the end of the text. Like the edits on the canvas, it is tried on a copy first,
+  // and only done when everything that was there stays as it was.
+  async function insertPattern() {
+    const job = detail;
+    if (!job || job.isBusy) return;
+    job.isBusy = true;
+    const refuse = (message) => {
+      job.isBusy = false;
+      if (detail !== job) return;
+      $('tpl-note').textContent = message;
+      $('tpl-note').classList.add('is-error');
+    };
+    if (!(await isDrawnAsWritten())) { refuse('Your diagram has an error. Fix it first.'); return; }
+    if (detail !== job) return;
+    const { src } = shown;
+    const { title, pattern } = job.item;
+    const { lines, used, isNew } = PatternLibrary.build(pattern, job.raw, surroundings());
+    if (!isNew) { refuse('All its elements are in your diagram already. To add them again, don’t link to elements of the same name.'); return; }
+    const statements = statementsOf(shown.parsed.ast);
+    const last = statements[statements.length - 1];
+    const indent = last && last.parent.type === 'Document' ? indentAt(src, last.start) : '  ';
+    const end = src.trimEnd().length;
+    const text = lines.map((l) => indent + l).join('\n');
+    const edits = [{ start: end, end, text: '\n\n' + text }];
+    const change = await tryDrawing(withEdits(src, edits));
+    if (detail !== job) return;
+    if (code.value !== src) { refuse('The text has changed. Try again.'); return; }
+    if (!change || change.lost.length || !change.gained.length) { refuse('This can’t be inserted without changing what is there. Try other names.'); return; }
+    closeTemplates();
+    unlinkRows();
+    if (state.layout === 'preview') setLayout('split');
+    view.auto = true;   // so that all of it comes into view
+    applyEdits(src, edits, { start: end + 2, end: end + 2 + text.length });
+    code.focus({ preventScroll: true });
+    toast(`Inserted “${title}”${used.length ? ', linked to what was there' : ''}`);
+  }
+  $('tpl-new').addEventListener('click', () => useTemplate(detail.item, detail.built.text));
+  $('tpl-insert').addEventListener('click', insertPattern);
+  $('tpl-back').addEventListener('click', showLibrary);
 
   function closeTemplates() {
     thumbGen++;
+    detailGen++;
+    detail = null;
     closeModal(tplModal);
   }
-
-  function openTemplates() {
+  // Opens the library, at a tab or with the details of one item. Without either, at the tab it was on.
+  function openTemplates({ tab, item } = {}) {
     if (modals.length) return;
-    const key = [state.theme, state.look, state.engine, state.htmlLabels].join('|');
-    if (key !== thumbKey) { thumbCache.clear(); thumbKey = key; }
-    const dark = state.uiTheme === 'dark';
-    tplGrid.style.setProperty('--thumb-bg', dark ? 'var(--thumb-dark)' : 'var(--thumb-light)');
     tplSearch.value = '';
     tplFamily = 'all';
-    renderTemplatePills();
-    renderTemplateGrid();
-    openModal(tplModal, tplSearch, closeTemplates);
+    if (item) tplTab = LIBRARY.find((l) => l.groups.some((g) => g.items.includes(item)));
+    else if (tab) tplTab = LIBRARY.find((l) => l.id === tab);
+    openModal(tplModal, null, () => (detail ? showLibrary() : closeTemplates()));
+    showLibrary();
     tplGrid.scrollTop = 0;
-    loadThumbs();
+    if (item) showDetail(item);
+    else tplSearch.focus({ preventScroll: true });
   }
-
-  async function useTemplate(t) {
-    if (!(await confirmDiscard(`Loading the “${t.title}” template`))) return;
-    closeTemplates();
-    loadDocument(t.code, t.id + '.mmd', null, false);
-    code.focus({ preventScroll: true });
-    toast(`Loaded “${t.title}”`, 'info');
-  }
-
-  tplSearch.addEventListener('input', renderTemplateGrid);
-  tplSearch.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      const [first] = matchingTemplates();
-      if (first) useTemplate(first);
-    } else if (e.key === 'ArrowDown') {
-      const card = tplGrid.querySelector('.tpl');
-      if (card) { e.preventDefault(); card.focus(); }
-    }
-  });
-  tplGrid.addEventListener('click', (e) => {
-    const card = e.target instanceof Element ? e.target.closest('.tpl') : null;
-    const t = card && TEMPLATES.find((x) => x.id === card.dataset.tpl);
-    if (t) useTemplate(t);
-  });
   $('tpl-close').addEventListener('click', closeTemplates);
 
   /* ============================================================
@@ -5179,7 +5423,7 @@ flowchart LR
     if (!opt) return;
     closeStart();
     // Each of these asks before it replaces unsaved changes.
-    if (opt.dataset.start === 'template') openTemplates();
+    if (opt.dataset.start === 'template') openTemplates({ tab: 'templates' });
     else if (opt.dataset.start === 'open') openFile();
     else if (opt.dataset.start === 'new') newFile();
   });
@@ -5215,7 +5459,8 @@ flowchart LR
   const COMMANDS = [
     { id: 'file.new', group: 'File', title: 'New diagram', keys: 'Alt+N', run: newFile },
     { id: 'file.open', group: 'File', title: 'Open file…', sub: '.mmd, .mermaid, .txt, .md', keys: 'Mod+O', run: openFile },
-    { id: 'file.templates', group: 'File', title: 'Browse templates…', run: openTemplates },
+    { id: 'file.templates', group: 'File', title: 'Browse templates…', sub: 'For every diagram type', run: () => openTemplates({ tab: 'templates' }) },
+    { id: 'file.patterns', group: 'File', title: 'Browse patterns…', sub: 'Architecture, design and integration', run: () => openTemplates({ tab: tplTab.id === 'templates' ? 'architecture' : '' }) },
     { id: 'file.start', group: 'File', title: 'Start screen…', sub: 'A template, a file or a new diagram', run: openStart },
     { id: 'file.save', group: 'File', title: 'Save', keys: 'Mod+S', run: saveFile },
     { id: 'file.saveAs', group: 'File', title: 'Save as…', keys: 'Mod+Shift+S', run: saveFileAs },
@@ -5271,6 +5516,8 @@ flowchart LR
     ...GRIDS.map((o) => ({ id: 'grid.' + o.value, group: 'Canvas', title: 'Grid: ' + o.label, run: () => setGrid(o.value), active: () => state.grid === o.value })),
 
     ...TEMPLATES.map((t) => ({ id: 'template.' + t.id, group: 'Templates', title: 'Template: ' + t.title, sub: t.tag, run: () => useTemplate(t) })),
+    ...LIBRARY.slice(1).flatMap((tab) => tab.groups.flatMap((g) => g.items.map((item) =>
+      ({ id: item.key, group: 'Patterns', title: 'Pattern: ' + item.title, sub: g.label, run: () => openTemplates({ item }) })))),
 
     { id: 'help.about', group: 'Help', title: 'About MermaiDaC', sub: 'Licence and source code', run: openAbout }
   ];
@@ -5461,8 +5708,8 @@ flowchart LR
   buildSeg($('seg-charset'), CHARSETS, () => state.charset, setCharset);
 
   $('cmd-btn').addEventListener('click', openPalette);
-  $('btn-templates').addEventListener('click', openTemplates);
-  $('empty-templates').addEventListener('click', openTemplates);
+  $('btn-templates').addEventListener('click', () => openTemplates());
+  $('empty-templates').addEventListener('click', () => openTemplates({ tab: 'templates' }));
   $('btn-save').addEventListener('click', saveFile);
   $('btn-theme').addEventListener('click', toggleUiTheme);
   $('btn-copy-source').addEventListener('click', () => copyText(code.value, 'Source copied'));

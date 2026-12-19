@@ -24,8 +24,8 @@ exit /b %ERRORLEVEL%
 #    kept. Files that are already there and match are kept, so later runs need no network.
 #    The Mermaid package (an npm .tgz) is unpacked next to it, for MermaiDaC.bat to serve
 #    and for step 2. Other files in app\third-party\ are left alone.
-# 2. Puts app\src\MermaiDaC.css and app\src\MermaiDaC.js into app\src\MermaiDaC.html, in place
-#    of the tags that load them. Mermaid's ES modules go in as one block, gzipped and in
+# 2. Puts MermaiDaC.css, patterns.js and MermaiDaC.js into MermaiDaC.html, all from app\src\, in
+#    place of the tags that load them. Mermaid's ES modules go in as one block, gzipped and in
 #    Base64; the editor gives each module an address in memory and loads them through an
 #    import map. For that, the build changes the addresses the modules load each other
 #    from, and nothing else in them. Each icon pack goes in as a block of its own.
@@ -221,8 +221,10 @@ function Get-Block([byte[]]$bytes) { return [Convert]::ToBase64String((Get-Gzip 
 $page = Read-Source 'MermaiDaC.html'
 $css = Read-Source 'MermaiDaC.css'
 $js = Read-Source 'MermaiDaC.js'
+$patterns = Read-Source 'patterns.js'
 Assert-Inlinable $css 'app\src\MermaiDaC.css' 'style'
 Assert-Inlinable $js 'app\src\MermaiDaC.js' 'script'
+Assert-Inlinable $patterns 'app\src\patterns.js' 'script'
 
 $engines = @($manifest.libraries | ForEach-Object { $_.files } | Where-Object { $_.use -eq 'engine' })
 if ($engines.Count -ne 1) { Stop-Build "third-party.json must list exactly one engine, not $($engines.Count)" }
@@ -322,12 +324,13 @@ $page = Set-Once $page '<link rel="stylesheet" href="MermaiDaC.css">' "<style>`n
 
 # Nothing in the page's own markup may still load a file (a new stylesheet, script or
 # image needs a step here). Checked before the script goes in: code may hold such text.
-$markup = [regex]::Replace($page, '(?s)<(script|style)\b[^>]*>.*?</\1>', { param($m) if ($m.Value -ceq '<script src="MermaiDaC.js"></script>') { '' } elseif ($m.Value -match '^<script[^>]*\ssrc=') { $m.Value } else { '' } })
+$markup = [regex]::Replace($page, '(?s)<(script|style)\b[^>]*>.*?</\1>', { param($m) if (@('<script src="patterns.js"></script>', '<script src="MermaiDaC.js"></script>') -ccontains $m.Value) { '' } elseif ($m.Value -match '^<script[^>]*\ssrc=') { $m.Value } else { '' } })
 # (Links are fine: they load nothing.)
 $markup = [regex]::Replace($markup, '<a\s[^>]*>', '')
 $left = [regex]::Match($markup, '(?i)\s(src|href)="(?!data:|#)[^"]*"')
 if ($left.Success) { Stop-Build "app\src\MermaiDaC.html still loads a file after the merge: $($left.Value.Trim())" }
 
+$page = Set-Once $page '<script src="patterns.js"></script>' "<script>`n$($patterns.TrimEnd("`n"))`n  </script>" 'script tag'
 $page = Set-Once $page '<script src="MermaiDaC.js"></script>' "<script>`n$($js.TrimEnd("`n"))`n  </script>" 'script tag'
 $page = Set-Once $page '<html' "<!-- Built by app/build-MermaiDaC.bat from app/src/. Don't edit this file: change the files in app/src/ and build again. -->`n<html" 'html tag'
 

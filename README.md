@@ -25,7 +25,7 @@
   </picture>
 </p>
 
-Write a diagram as text and see it drawn as you type. MermaiDaC is one HTML file of about 4.7 MB with Mermaid 13, all its plugins and two icon libraries already inside, so it works offline and needs no installation, account or server. You can keep it on a USB stick, email it or put it on an intranet page.
+Write a diagram as text and see it drawn as you type. MermaiDaC is one HTML file of about 4.9 MB with Mermaid 13, all its plugins and two icon libraries already inside, so it works offline and needs no installation, account or server. You can keep it on a USB stick, email it or put it on an intranet page.
 
 ## Get started
 
@@ -33,7 +33,7 @@ To try it without downloading anything, [open the editor online](https://konstan
 
 1. Download `MermaiDaC.html` from the [latest release](https://github.com/Konstantinos-Mavridis/MermaiDaC/releases/latest).
 2. Open it in your browser.
-3. Choose how to start: from a template, from a file of your own, from a blank diagram, or with the example.
+3. Choose how to start: from a template or pattern, from a file of your own, from a blank diagram, or with the example.
 
 You need a current desktop browser. Each release is tested in Microsoft Edge. In Edge and Chrome, **Save** writes straight back to the file you opened; browsers that don't support this download a copy instead. The editor remembers the file after a restart: the browser may ask for permission first, and if the link is lost, the editor says so and asks where to save.
 
@@ -48,13 +48,15 @@ You need a current desktop browser. Each release is tested in Microsoft Edge. In
 - Edit on the canvas: double-click a shape or a link to change its label, rename an element everywhere it's mentioned, connect it to a new or existing element, or delete it with its links. Each edit is a change to the text that one undo takes back, and it's only made if nothing else in the diagram would change.
 - Paste a fenced `mermaid` block from Markdown and only the diagram goes in. If a paste or a Markdown file has several, you choose one.
 - A typo check for names: it points out when `WrokerA` may have been meant as `WorkerA`, which Mermaid would draw as a separate node. It never changes your text, and you can turn it off.
-- 40 templates: at least one for every Mermaid 13 diagram type, and examples of the ELK, Grid and Tidy tree layouts and the hand-drawn look, grouped by family with a pill for each to filter by
+- 40 templates: at least one for every Mermaid 13 diagram type, and examples of the ELK, Grid and Tidy tree layouts and the hand-drawn look
+- [98 patterns](#patterns) to start from or to insert into your diagram, with names, numbers and variants you can change
+- One library for both, with a tab for each kind, a pill for each family, a search over all of them and large previews
 - A start screen to pick a template, open a file or start blank; it can be turned off
 - A searchable command palette
 
 **Style**
 
-- A light or dark mode, set with one button: the interface, the diagram theme, the canvas and the template previews all follow it
+- A light or dark mode, set with one button: the interface, the diagram theme and the canvas all follow it. So do the previews in the library, which otherwise keep a theme of their own that is easy to compare.
 - A standard or hand-drawn look, [six layout engines](#mermaid-13), and HTML labels when you want them
 - 13 diagram themes, 8 light and 5 dark, with your choice remembered for each mode; and canvas grids
 
@@ -70,6 +72,27 @@ You need a current desktop browser. Each release is tested in Microsoft Edge. In
 - The editor makes no network requests of its own, and has no tracking
 - Your draft and settings stay in your browser's local storage, and the link to your file in its IndexedDB. If the browser can't keep your draft, the editor says so until it can or until a copy is safe. A download that may have been blocked or cancelled doesn't count until you say it arrived, and no other document takes its place without asking you first.
 - The online version is the same file, hosted on GitHub Pages: your diagrams are not uploaded, but GitHub can log visits, as any web host can
+
+## Patterns
+
+| Kind | Patterns |
+| --- | --- |
+| **Architecture** | |
+| Enterprise integration | API gateway, enterprise service bus, event bus, message broker |
+| Distributed systems | Saga, CQRS, event sourcing, transactional outbox |
+| Cloud architecture | Multi-region, active-active, disaster recovery |
+| Security | Zero trust, OAuth 2.0, identity federation |
+| Data architecture | Data lakehouse, change data capture, ETL and ELT, stream processing |
+| Software architecture | Hexagonal architecture, clean architecture, domain-driven design |
+| Enterprise architecture | C4 views, application landscape, capability map |
+| **Design patterns** | The 23 of the “Gang of Four”: creational, structural and behavioural |
+| **Integration patterns** | 51 Enterprise Integration Patterns: channels, messages, routing, transformation, endpoints, monitoring and operations |
+
+Each pattern says when to use it and has parameters, such as the names of the services or the flow of OAuth, with a preview that follows as you type. **New diagram** starts with it. **Insert into my diagram** adds it at the end of the text:
+
+- Where your diagram has an element of the same name already, the pattern links to that one. New elements get names that are still free.
+- Nothing that was there changes, and one undo takes the pattern back.
+- The types have to match: a class diagram such as Observer goes into a class diagram, a flowchart into a flowchart.
 
 ## Keyboard shortcuts
 
@@ -142,7 +165,7 @@ The editor is plain HTML, CSS and JavaScript, with no framework or package manag
 | `app/dist/` | The built page (not in the repository) |
 | `.github/workflows/` | The workflows that test each change, build a release and put it online |
 
-**The regression tests** open the built page in Microsoft Edge, offline, and use it as a person would. They cover all 40 templates in light and dark mode, every theme, look and layout engine, every export, drafts, files and Markdown, recovery from errors, and edits that overtake a render. They also measure how long it takes from the last edit in a large diagram to its preview, and how long the page is held up meanwhile. GitHub runs them on every push to `main` and every pull request. A new template needs a line in `app/tests/MermaiDaC.tests.js`; the tests fail without it.
+**The regression tests** open the built page in Microsoft Edge, offline, and use it as a person would. They cover all 40 templates in light and dark mode, every pattern in every variant, by itself and inserted into a diagram, every theme, look and layout engine, every export, drafts, files and Markdown, recovery from errors, and edits that overtake a render. They also measure how long it takes from the last edit in a large diagram to its preview, and how long the page is held up meanwhile. GitHub runs them on every push to `main` and every pull request. A new template needs a line in `app/tests/MermaiDaC.tests.js`; the tests fail without it.
 
 **To change the Mermaid version,** edit the package's address, SHA-256 and folder in `app/third-party/third-party.json`, and the path in `ENGINE_SRC` in `app/src/MermaiDaC.js`; icon packs are listed the same way, and in `ICON_PACKS`. The build stops if they don't match. Rename `mermaid-max-<version>-notices.txt` to the new version too, after checking that it still covers what Mermaid's own notices leave out.
 

@@ -21,6 +21,7 @@
   <svg class="sprite" aria-hidden="true">
     <symbol id="i-tail" viewBox="0 0 24 24"><path d="M12 7.5C12.900 5.550 14.550 4.700 16.500 4.800C18.600 4.900 20.250 4.400 21.500 3.450C21.900 3.200 22.100 3.400 22.100 3.750C22 6.900 20.100 9.450 17.250 10.400C14.850 11.250 13.900 12.600 13.900 14.500C13.900 16.700 14.850 18.400 16.300 19.950C15 20.800 13.600 21.150 12 21.150C10.400 21.150 9 20.800 7.700 19.950C9.150 18.400 10.100 16.700 10.100 14.500C10.100 12.600 9.150 11.250 6.750 10.400C3.900 9.450 2 6.900 1.900 3.750C1.900 3.400 2.100 3.200 2.500 3.450C3.750 4.400 5.400 4.900 7.500 4.800C9.450 4.700 11.100 5.550 12 7.5z"/></symbol>
     <symbol id="i-chev" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></symbol>
     <symbol id="i-file-plus" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 12v6M9 15h6"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
@@ -74,7 +75,7 @@
       <div class="hdr-r">
         <div class="seg icons" id="seg-layout" role="radiogroup" aria-label="Workspace layout"></div>
         <span class="hdr-div"></span>
-        <button class="btn has-lbl" id="btn-templates" type="button" data-tip="Start from a template">
+        <button class="btn has-lbl" id="btn-templates" type="button" data-tip="Templates and patterns">
           <svg class="ic"><use href="#i-grid"/></svg><span class="lbl">Templates</span>
         </button>
         <button class="btn has-lbl" id="btn-export" type="button" aria-haspopup="dialog" aria-expanded="false">
@@ -248,6 +249,7 @@
     <button class="mi" role="menuitem" type="button" data-cmd="file.new"><svg class="ic"><use href="#i-file-plus"/></svg>New diagram<kbd data-keys="Alt+N"></kbd></button>
     <button class="mi" role="menuitem" type="button" data-cmd="file.open"><svg class="ic"><use href="#i-folder"/></svg>Open…<kbd data-keys="Mod+O"></kbd></button>
     <button class="mi" role="menuitem" type="button" data-cmd="file.templates"><svg class="ic"><use href="#i-grid"/></svg>New from template…</button>
+    <button class="mi" role="menuitem" type="button" data-cmd="file.patterns"><svg class="ic"><use href="#i-plus"/></svg>Insert a pattern…</button>
     <div class="pop-sep"></div>
     <button class="mi" role="menuitem" type="button" data-cmd="file.save"><svg class="ic"><use href="#i-save"/></svg>Save<kbd data-keys="Mod+S"></kbd></button>
     <button class="mi" role="menuitem" type="button" data-cmd="file.saveAs"><svg class="ic"><use href="#i-save-as"/></svg>Save as…<kbd data-keys="Mod+Shift+S"></kbd></button>
@@ -324,18 +326,44 @@
   <div class="modal center" id="modal-templates" hidden>
     <div class="gallery" role="dialog" aria-modal="true" aria-labelledby="tpl-heading">
       <div class="gallery-head">
+        <button class="icon-btn" id="tpl-back" type="button" data-page="detail" aria-label="Back to the library" data-tip="Back" hidden><svg class="ic"><use href="#i-back"/></svg></button>
         <div class="grow">
-          <h2 id="tpl-heading">Templates</h2>
-          <p>Previews use your current diagram theme.</p>
+          <h2 id="tpl-heading">Templates and patterns</h2>
+          <p id="tpl-intro"></p>
         </div>
-        <label class="field">
+        <span class="tpl-tag" id="tpl-kind" data-page="detail" hidden></span>
+        <label class="field" data-page="library">
           <svg class="ic ic-sm"><use href="#i-search"/></svg>
-          <input id="tpl-search" type="text" placeholder="Filter templates" autocomplete="off" spellcheck="false" aria-label="Filter templates">
+          <input id="tpl-search" type="text" placeholder="Search all" autocomplete="off" spellcheck="false" aria-label="Search templates and patterns">
         </label>
         <button class="icon-btn" id="tpl-close" type="button" aria-label="Close templates"><svg class="ic"><use href="#i-x"/></svg></button>
       </div>
-      <div class="tpl-pills" id="tpl-pills" role="radiogroup" aria-label="Template families"></div>
-      <div class="tpl-grid" id="tpl-grid"></div>
+      <div class="tpl-bar" data-page="library">
+        <div class="seg tpl-tabs" id="tpl-tabs" role="radiogroup" aria-label="Library"></div>
+        <div class="tpl-pills" id="tpl-pills" role="radiogroup" aria-label="Families"></div>
+      </div>
+      <div class="tpl-grid" id="tpl-grid" data-page="library"></div>
+      <div class="tpl-detail" data-page="detail" hidden>
+        <div class="tpl-stage" id="tpl-stage"></div>
+        <div class="tpl-side">
+          <div class="tpl-settings">
+            <p id="tpl-when"><b>When to use it</b><span></span></p>
+            <form id="tpl-params" autocomplete="off"></form>
+            <button class="tpl-reset" id="tpl-reset" type="button" hidden>Back to the example</button>
+          </div>
+          <div class="tpl-foot">
+            <div id="tpl-into">
+              <label class="tpl-check"><input type="checkbox" id="tpl-reuse" checked>Link to elements of the same name</label>
+              <label class="tpl-check"><input type="checkbox" id="tpl-frame" checked>Put it in a group</label>
+            </div>
+            <p id="tpl-note" role="status"></p>
+            <div class="tpl-actions">
+              <button class="btn btn-primary" id="tpl-insert" type="button">Insert into my diagram</button>
+              <button class="btn" id="tpl-new" type="button">New diagram</button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -371,7 +399,7 @@
         </div>
       </div>
       <div class="start-list">
-        <button class="start-opt" type="button" data-start="template"><svg class="ic"><use href="#i-grid"/></svg><span><b>Start from a template</b><small>Ready-made diagrams for every diagram type</small></span></button>
+        <button class="start-opt" type="button" data-start="template"><svg class="ic"><use href="#i-grid"/></svg><span><b>Start from a template</b><small>For every diagram type, and patterns to build with</small></span></button>
         <button class="start-opt" type="button" data-start="open"><svg class="ic"><use href="#i-folder"/></svg><span><b>Open a file</b><small>.mmd, .mermaid, .txt, or Markdown with a Mermaid block</small></span><kbd data-keys="Mod+O"></kbd></button>
         <button class="start-opt" type="button" data-start="new"><svg class="ic"><use href="#i-file-plus"/></svg><span><b>New blank diagram</b><small>An empty flowchart to write from scratch</small></span></button>
         <button class="start-opt" type="button" data-start="continue"><svg class="ic"><use href="#i-pencil"/></svg><span><b id="start-continue">Continue</b><small id="start-continue-sub"></small></span><kbd>Esc</kbd></button>
@@ -411,6 +439,7 @@
 
   <!-- Mermaid and the icon packs load from app/third-party: see ENGINE_SRC. build-MermaiDaC.bat embeds them in place of the next line. -->
   <!-- build:engine -->
+  <script src="patterns.js"></script>
   <script src="MermaiDaC.js"></script>
 </body>
 </html>
