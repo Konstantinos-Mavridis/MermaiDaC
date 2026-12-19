@@ -1801,6 +1801,178 @@
     await check('it is open again after a restart', () => { ok(isOpen('outline'), 'it is closed'); equal(rows().length, 1500, 'the number of rows'); });
   });
 
+  const KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
+  const onCanvas = (key, more = {}) => $('viewport').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more }));
+  const altEnter = () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', altKey: true, bubbles: true, cancelable: true }));
+
+  test('Exploring: every shape by arrow keys', still('dark'), async (check) => {
+    await ready();
+    $('btn-outline').click();
+    for (const id of Object.keys(TEMPLATES)) {
+      await check(id, async () => {
+        await openTemplate(id);
+        const all = rows().filter((r) => !r.classList.contains('is-box')).map((r) => r.dataset.shape);
+        const reached = new Set([all[0]]);
+        for (const shape of reached) {   // grows as it goes
+          for (const key of KEYS) {
+            $('outline-list').querySelector(`[data-shape="${CSS.escape(shape)}"]`).click();
+            onCanvas(key);
+            const now = glowing();
+            equal(now.length, 1, `the number of shapes that glow after ${key} from ${shape}`);
+            reached.add(now[0]);
+          }
+        }
+        // This one has a nearer shape on every side.
+        equal(all.filter((shape) => !reached.has(shape)), id === 'cynefin' ? ['d:confusion'] : [], 'the shapes out of reach');
+        const every = rows().map((r) => r.dataset.shape);
+        rows()[0].click();
+        const seen = every.map(() => { const now = glowing()[0]; onCanvas('PageDown'); return now; });
+        equal([[...seen].sort(), glowing()[0]], [[...every].sort(), every[0]], 'the shapes in order, and round to the first');
+        onCanvas('PageUp');
+        equal(glowing()[0], seen[seen.length - 1], 'the last shape');
+      });
+    }
+  });
+
+  test('Exploring: with the arrow keys', still('light'), async (check) => {
+    await ready();
+    // a leads to b1, b2 and b3 below each other; b2 leads on to c.
+    const FAN = 'flowchart LR\n  a --> b1\n  a --> b2\n  a --> b3\n  b2 --> c[Last one]\n  subgraph far [Far]\n    z\n  end';
+    const at = () => glowing().join().slice(2);
+    const go = (...keys) => keys.map((key) => { onCanvas(key); return at(); }).join(' ');
+    await check('from the text to the shape, on, and back to the text', async () => {
+      await type(FAN);
+      cursorAt('b2 -->');
+      altEnter();
+      equal([document.activeElement.id, at(), isOpen('shape-tools'), $('code').selectionStart], ['viewport', 'b2', true, FAN.indexOf('b2 -->')], 'the canvas, with the cursor where it was');
+      equal(go('ArrowRight'), 'c', 'the next shape');
+      equal($('canvas-says').textContent, 'Last one, 1 link in, 0 links out', 'what a screen reader gets');
+      onCanvas('Enter');
+      equal([document.activeElement.id, selected()], ['code', 'c[Last one]'], 'the text');
+    });
+    await check('along links, among neighbours, and back the same way', () => {
+      cursorAt('a -->');
+      altEnter();
+      const [up, down] = [shapes('n:b1')[0].getBoundingClientRect().top, shapes('n:b3')[0].getBoundingClientRect().top];
+      ok(up < down, 'the drawing is not as this test expects');
+      equal(go('ArrowRight', 'ArrowUp', 'ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowRight'), 'b2 b1 b2 b3 a b3', 'the way');
+    });
+    await check('in a diagram from top to bottom, to the one beside it and not back up', async () => {
+      await type('flowchart TB\n  top --> one[Stream Processor]\n  top --> two[Graph Renderer]\n  top --> three[Third]\n  two --> low');
+      const order = ['one', 'two', 'three'].sort((a, b) => shapes('n:' + a)[0].getBoundingClientRect().left - shapes('n:' + b)[0].getBoundingClientRect().left);
+      cursorAt(order[0]);
+      altEnter();
+      equal(go('ArrowRight', 'ArrowRight', 'ArrowUp', 'ArrowDown'), `${order[1]} ${order[2]} top ${order[2]}`, 'the way');
+      cursorAt('two -->');
+      altEnter();
+      equal(go('ArrowDown', 'ArrowUp'), 'low two', 'the way down and back');
+      await type(FAN);
+      cursorAt('b3');
+      altEnter();
+    });
+    await check('without a shape the keys move the canvas, and Enter picks one', () => {
+      press('Escape');
+      const before = $('stage').style.transform;
+      onCanvas('ArrowRight');
+      ok($('stage').style.transform !== before && !isOpen('shape-tools'), 'the canvas did not move');
+      $('zoom-fit').click();
+      onCanvas('Enter');
+      equal([isOpen('shape-tools'), at()], [true, 'b3'], 'the shape that was picked last');
+    });
+    await check('Shift moves the canvas in any case', () => {
+      const before = $('stage').style.transform;
+      onCanvas('ArrowRight', { shiftKey: true });
+      ok($('stage').style.transform !== before, 'the canvas did not move');
+      equal(at(), 'b3', 'the shape');
+      $('zoom-fit').click();
+    });
+    await check('the first shape, when none was picked', async () => {
+      await rendered(() => giveFile('new.mmd', FAN));
+      $('code').blur();
+      onCanvas('Enter');
+      equal(at(), 'a', 'the shape');
+    });
+    await check('a rename, a connection and undo stay on the canvas', async () => {
+      const alt = (code) => window.dispatchEvent(new KeyboardEvent('keydown', { key: code, code, altKey: true, bubbles: true, cancelable: true }));
+      $('viewport').focus();
+      equal(go('ArrowRight'), 'b2', 'the shape');
+      alt('KeyR');
+      equal(await fill('middle'), '', 'the answer');
+      equal([document.activeElement.id, at(), isOpen('shape-tools')], ['viewport', 'middle', true], 'the canvas after a rename');
+      alt('KeyC');
+      equal(await fill('Extra'), '', 'the answer');
+      equal([document.activeElement.id, at(), $('canvas-says').textContent], ['viewport', 'extra', 'Extra, 1 link in, 0 links out'], 'the canvas after a connection');
+      await rendered(() => onCanvas('z', { ctrlKey: true }));
+      await rendered(() => onCanvas('z', { ctrlKey: true }));
+      equal([source(), document.activeElement.id], [FAN, 'viewport'], 'the text after two undos');
+      await rendered(() => onCanvas('y', { ctrlKey: true }));
+      ok(/middle/.test(source()), 'redo does nothing');
+      await rendered(() => onCanvas('z', { ctrlKey: true }));
+    });
+    await check('Escape from the field goes back to the canvas', async () => {
+      cursorAt('a -->');
+      altEnter();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', code: 'KeyL', altKey: true, bubbles: true, cancelable: true }));
+      await until(() => isOpen('shape-form'), 'the field');
+      press('Escape', $('shape-field'));
+      equal([document.activeElement.id, isOpen('shape-tools')], ['viewport', true], 'the canvas');
+    });
+    await check('Delete takes out the shape and goes on from a neighbour', async () => {
+      cursorAt('c[');
+      altEnter();
+      equal(await change(() => onCanvas('Delete')), '', 'the refusal');
+      equal([source().includes('Last one'), at(), document.activeElement.id], [false, 'b2', 'viewport'], 'the text and the shape');
+      await rendered(() => onCanvas('z', { ctrlKey: true }));
+      equal(source(), FAN, 'the text after undo');
+    });
+    await check('Delete and Enter in the text stay what they are', async () => {
+      cursorAt('c[Last');
+      $('code').dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', code: 'Delete', bubbles: true, cancelable: true }));
+      equal(source(), FAN, 'the text');
+    });
+    await check('only among what focus leaves', async () => {
+      await type(FAN + '\n  y --> z');
+      cursorAt('c[');
+      altEnter();
+      $('shape-focus').click();
+      await until(() => isOpen('focusbar'), 'the focus');
+      const seen = new Set();
+      for (let i = 0; i < 40; i++) { onCanvas(KEYS[(i * 7 + (i >> 2)) % 4]); seen.add(at()); }
+      ok([...seen].every((s) => ['a', 'b2', 'c'].includes(s)), `it went to ${[...seen]}`);
+      $('focus-end').click();
+    });
+    await check('from a link to a shape', async () => {
+      await type(FAN);
+      clickAt(pointOn('e:b2>c'));
+      equal(go('ArrowRight'), 'c', 'the shape');
+    });
+    await check('a shape out of view is brought in, at the same zoom', async () => {
+      await type('flowchart LR\n' + Array.from({ length: 30 }, (_, i) => `  n${i} --> n${i + 1}`).join('\n'));
+      cursorAt('n0 -->');
+      for (let i = 0; i < 6; i++) $('zoom-in').click();
+      altEnter();
+      const zoom = $('zoom-label').textContent;
+      for (let i = 0; i < 30; i++) onCanvas('ArrowRight');
+      const [shape, box] = [shapes('n:n30')[0].getBoundingClientRect(), $('viewport').getBoundingClientRect()];
+      equal([at(), $('zoom-label').textContent], ['n30', zoom], 'the shape and the zoom');
+      ok(shape.left >= box.left && shape.right <= box.right, 'it is out of view');
+    });
+    await check('canvas only: undo reaches the text that is hidden', async () => {
+      await type(FAN);
+      choose('seg-layout', 'preview');
+      onCanvas('Enter');
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', code: 'KeyL', altKey: true, bubbles: true, cancelable: true }));
+      $('viewport').focus();
+      await wait(50);
+      if (isOpen('shape-form')) press('Escape', $('shape-field'));
+      equal(await change(() => onCanvas('Delete')), '', 'the refusal');
+      ok(source() !== FAN, 'nothing was deleted');
+      await rendered(() => onCanvas('z', { ctrlKey: true }));
+      equal([source(), $('workspace').dataset.layout], [FAN, 'preview'], 'the text and the layout after undo');
+      choose('seg-layout', 'split');
+    });
+  });
+
   test('Exploring: on a narrow screen', { saved: {}, before: () => {
     const matchMedia = window.matchMedia.bind(window);
     window.matchMedia = (query) => matchMedia(/max-width: 760px|reduced-motion/.test(query) ? 'all' : query);

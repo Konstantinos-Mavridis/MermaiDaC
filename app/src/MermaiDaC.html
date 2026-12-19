@@ -170,7 +170,7 @@
         </aside>
         <div class="canvas" id="canvas" data-backdrop="dark" data-grid="dots">
           <div class="busy"></div>
-          <div class="viewport" id="viewport" tabindex="0" role="application" aria-label="Diagram canvas. Drag to pan, scroll to zoom, click a shape to find its text.">
+          <div class="viewport" id="viewport" tabindex="0" role="application" aria-label="Diagram canvas. Drag to pan, scroll to zoom, click a shape to find its text. Press Enter to pick a shape, then the arrow keys to move to others.">
             <div class="stage" id="stage"><div id="output"></div></div>
           </div>
 
@@ -192,6 +192,7 @@
             <svg class="ic ic-sm"><use href="#i-alert"/></svg><span id="stale-text"></span>
           </button>
 
+          <p class="sr-only" id="canvas-says" role="status"></p>
           <div class="shape-tools" id="shape-tools" role="toolbar" aria-label="Selected shape" hidden>
             <button id="shape-label" type="button" data-tip="Or double-click the shape" data-keys="Alt+L">Edit label</button>
             <button id="shape-rename" type="button" data-tip="Everywhere in the diagram" data-keys="Alt+R">Rename</button>

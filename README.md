@@ -43,7 +43,7 @@ You need a current desktop browser. Each release is tested in Microsoft Edge. In
 
 - Live preview, syntax highlighting, and errors that take you to the exact text they are about
 - Click a shape, a link or a row in the diagram to select the text that declares it. The other way round, the shape at the cursor glows on the canvas.
-- Find your way in large diagrams: an outline lists everything in the diagram, with a search, and points out elements that aren't linked or go round in a cycle. Focus fades all but what leads to an element and what it leads to.
+- Find your way in large diagrams: an outline lists everything in the diagram, with a search, and points out elements that aren't linked or go round in a cycle. Focus fades all but what leads to an element and what it leads to. The arrow keys go from shape to shape.
 - Edit on the canvas: double-click a shape or a link to change its label, rename an element everywhere it's mentioned, connect it to a new or existing element, or delete it with its links. Each edit is a change to the text that one undo takes back, and it's only made if nothing else in the diagram would change.
 - Paste a fenced `mermaid` block from Markdown and only the diagram goes in. If a paste or a Markdown file has several, you choose one.
 - A typo check for names: it points out when `WrokerA` may have been meant as `WorkerA`, which Mermaid would draw as a separate node. It never changes your text, and you can turn it off.
@@ -84,7 +84,8 @@ On a Mac, use <kbd>Cmd</kbd> instead of <kbd>Ctrl</kbd>.
 | Move lines up or down | <kbd>Alt</kbd>+<kbd>↑</kbd>, <kbd>Alt</kbd>+<kbd>↓</kbd> |
 | Split view, editor only, canvas only | <kbd>Alt</kbd>+<kbd>1</kbd>, <kbd>Alt</kbd>+<kbd>2</kbd>, <kbd>Alt</kbd>+<kbd>3</kbd> |
 | Zoom to fit | <kbd>Alt</kbd>+<kbd>0</kbd> |
-| Bring the shape at the cursor into view | <kbd>Alt</kbd>+<kbd>Enter</kbd> |
+| Go to the shape at the cursor, and back to its text | <kbd>Alt</kbd>+<kbd>Enter</kbd>, <kbd>Enter</kbd> |
+| On the canvas: go from shape to shape, through all of them, delete one | Arrow keys, <kbd>Page Up</kbd> and <kbd>Page Down</kbd>, <kbd>Delete</kbd> |
 | Edit its label, rename it, go to its next use | <kbd>Alt</kbd>+<kbd>L</kbd>, <kbd>Alt</kbd>+<kbd>R</kbd>, <kbd>Alt</kbd>+<kbd>U</kbd> |
 | Outline of the diagram, focus on an element | <kbd>Alt</kbd>+<kbd>O</kbd>, <kbd>Alt</kbd>+<kbd>I</kbd> |
 | Connect it, delete it | <kbd>Alt</kbd>+<kbd>C</kbd>, <kbd>Alt</kbd>+<kbd>Delete</kbd> |

@@ -1911,9 +1911,12 @@ flowchart LR
     followCursor(true);
     if (picked) pick(diagramLinks() && links.places.has(picked) ? picked : '');
     if (pickNext) {
+      const id = pickNext === true ? shapeAtCursor() : pickNext;
       pickNext = false;
-      const id = shapeAtCursor();
-      if (id) showSource(id, false);
+      if (id && diagramLinks() && links.places.has(id)) {
+        showSource(id, false);
+        if (document.activeElement === viewportEl) announce(id);
+      }
     }
     if (focus) applyFocus();
     if (state.outline) fillOutline();
@@ -2634,7 +2637,7 @@ flowchart LR
 
   // Scrolls the editor only as far as it has to.
   function revealLinked() {
-    if (!linked || state.layout === 'preview') return;
+    if (!linked || !linked.rows.length || state.layout === 'preview') return;
     const row = linked.rows[0];
     const col = linked.start - (code.value.lastIndexOf('\n', linked.start - 1) + 1);
     const rect = () => textRect(row.lastChild, col, col + linked.end - linked.start);
@@ -2685,14 +2688,19 @@ flowchart LR
     setGlow(stays ? glowing : shapeAtCursor(), redrawn);
   }
 
-  // Brings the shape at the cursor into view, for when the canvas is zoomed in.
+  // Goes to the shape at the cursor, and brings it into view when the canvas is zoomed in. From there,
+  // the arrow keys lead on to others, and Enter back to the text.
   function showInDiagram() {
     if (state.layout === 'code') setLayout('split');
     const id = shapeAtCursor();
+    if (!id) { setGlow(''); toast('The text at the cursor has no shape of its own', 'info'); return; }
+    unlinkRows();
+    linked = { start: code.selectionStart, end: code.selectionEnd, rows: [] };   // the cursor stays where it is
     setGlow(id);
-    if (!id) { toast('The text at the cursor has no shape of its own', 'info'); return; }
-    if (view.auto) return;   // all of the diagram is in view
-    showArea(drawnAs(id), false);
+    pick(id);
+    if (!view.auto) showArea(drawnAs(id), false);   // or else all of the diagram is in view
+    viewportEl.focus({ preventScroll: true });
+    announce(id);
   }
 
   /* ============================================================
@@ -2705,7 +2713,7 @@ flowchart LR
   const fieldEl = $('shape-field');
   let picked = '';      // the clicked shape, which the tools are for
   let editing = null;   // { id, mode: 'name', 'label' or 'connect', was } while its field is open
-  let pickNext = false; // the next drawing has a new shape, at the cursor
+  let pickNext = false; // the shape to pick in the next drawing; true for the one at the cursor
 
   // Names that are part of the language: the start and end of states, and Cynefin's five domains.
   const isFixedName = (s) => s.name === '[*]' || s.kind === 'domain';
@@ -3082,6 +3090,9 @@ flowchart LR
     const src = shown.src;
     const [own] = usesOf(id);
     const plan = deletion(id);
+    const fromCanvas = document.activeElement === viewportEl;
+    const node = diagramGraph().nodes.get(id);
+    const [near] = node ? [...node.in, ...node.out].map((l) => l.to.id).filter((n) => n !== id) : [];
     // Its members and the notes about it go with an element, and so does a start or end it alone had.
     const goesToo = (s) => /\[\*\](?:start|end)$/.test(s.id) || (links.places.get(s.id) || []).some((p) => p.node && ['Member', 'Attribute', 'Note'].includes(p.node.type));
     for (const edits of plan ? plan.ways : []) {
@@ -3093,7 +3104,9 @@ flowchart LR
       if (!isGone || others.length || lostLinks.length !== plan.goneLinks.size) continue;
       if (code.value !== src) { toast('The text has changed. Try again.', 'error'); return; }
       unlinkRows();
+      if (fromCanvas) pickNext = near || false;   // to go on from a neighbour
       applyEdits(src, edits, { start: edits[0].start, end: edits[0].start });
+      if (fromCanvas) viewportEl.focus({ preventScroll: true });
       const n = plan.goneLinks.size;
       const withLinks = n ? ` and ${n} link${n === 1 ? '' : 's'}` : '';
       toast(isLink(id) ? 'Deleted the link' : `${plan.isGroup ? 'Removed the group' : 'Deleted'} “${own.name}”${withLinks}`);
@@ -3249,7 +3262,7 @@ flowchart LR
     if (state.layout === 'code') setLayout('split');
     setGlow(id);
     const at = mode === 'name' ? uses[0] : mode === 'label' ? label.at : null;
-    editing = { id, mode, was: at ? shown.src.slice(at.start, at.end) : '' };
+    editing = { id, mode, fromCanvas: document.activeElement === viewportEl, was: at ? shown.src.slice(at.start, at.end) : '' };
     toolsEl.hidden = true;
     $('shape-field-name').textContent = mode === 'connect' ? 'Connect to' : mode === 'label' ? 'Label' : uses.length > 1 ? `Rename in ${uses.length} places` : 'Rename';
     fieldEl.placeholder = mode !== 'connect' ? '' : shown.type === 'mindmap' ? 'A new topic' : 'A new element, or the name of one';
@@ -3271,7 +3284,7 @@ flowchart LR
     if (!editing || editing.busy) return;
     const job = editing;
     const text = fieldEl.value.trim();
-    if (!text || text === job.was) { closeForm(); placeTools(); return; }
+    if (!text || text === job.was) { closeForm(); placeTools(); if (job.fromCanvas) viewportEl.focus({ preventScroll: true }); return; }
     job.busy = true;
     const uses = usesOf(job.id);
     const src = shown.src;
@@ -3290,8 +3303,9 @@ flowchart LR
     }
     if (open) closeForm();
     unlinkRows();
-    pickNext = job.mode === 'connect';
+    pickNext = job.mode === 'connect' || job.fromCanvas;
     applyEdits(src, edits, select);
+    if (job.fromCanvas) viewportEl.focus({ preventScroll: true });
     if (job.mode === 'connect' && known) toast(`Linked to “${known}”`);
     if (job.mode !== 'name') return;
     toast(`Renamed in ${edits.length} place${edits.length === 1 ? '' : 's'}`);
@@ -3311,11 +3325,15 @@ flowchart LR
   function applyEdits(src, edits, select) {
     const [first, last] = [edits[0], edits[edits.length - 1]];
     const text = withEdits(src.slice(first.start, last.end), edits.map((e) => ({ start: e.start - first.start, end: e.end - first.start, text: e.text })));
-    // The browser keeps undo steps only for a text box that is on screen. Nothing is painted in between.
+    const { start, end } = select || { start: first.start, end: first.start + first.text.length };
+    inEditor(() => edit(first.start, last.end, text, start, end));
+  }
+
+  // The browser keeps undo steps only for a text box that is on screen. Nothing is painted in between.
+  function inEditor(act) {
     const hidden = state.layout === 'preview';
     if (hidden) workspaceEl.dataset.layout = 'split';
-    const { start, end } = select || { start: first.start, end: first.start + first.text.length };
-    edit(first.start, last.end, text, start, end);
+    act();
     if (hidden) { code.blur(); workspaceEl.dataset.layout = 'preview'; }
   }
 
@@ -3351,9 +3369,11 @@ flowchart LR
     e.stopPropagation();
     if (e.key !== 'Escape') return;
     e.preventDefault();
+    const { fromCanvas } = editing || {};
     if (editing) editing.cancelled = true;
     closeForm();
     placeTools();
+    if (fromCanvas) viewportEl.focus({ preventScroll: true });
   });
   fieldEl.addEventListener('input', () => { $('shape-error').textContent = ''; });
   // Going elsewhere keeps what was typed, if it can be used. When only the window loses focus, the
@@ -3558,7 +3578,8 @@ flowchart LR
   }
 
   // Moves and zooms the canvas so that parts of the drawing can be seen, and read when `isToRead`.
-  function showArea(parts, isToRead) {
+  // With `keepsZoom` it only moves, unless they don't fit.
+  function showArea(parts, isToRead, keepsZoom) {
     const rects = parts.map((el) => el.getBoundingClientRect()).filter((r) => r.width || r.height);
     const box = viewportEl.getBoundingClientRect();
     if (!rects.length || !box.width) return;
@@ -3566,8 +3587,8 @@ flowchart LR
     const [right, bottom] = [Math.max(...rects.map((r) => r.right)), Math.max(...rects.map((r) => r.bottom))];
     const isInView = left >= box.left && right <= box.right && top >= box.top && bottom <= box.bottom;
     const readable = .75;
-    if (isInView && view.z >= readable) return;
-    const wanted = Math.min(zoomFor(parts), isToRead || view.z < readable ? 1 : view.z);
+    if (isInView && (keepsZoom || view.z >= readable)) return;
+    const wanted = Math.min(zoomFor(parts), !keepsZoom && (isToRead || view.z < readable) ? 1 : view.z);
     const z = clamp(isInView ? Math.max(wanted, view.z) : wanted, ZOOM_MIN, ZOOM_MAX);
     const scale = z / view.z;
     // The middle of the area, from the corner of the diagram, at the new zoom.
@@ -3576,6 +3597,123 @@ flowchart LR
     view.auto = false;
     setView(box.width / 2 - x, box.height / 2 - y, z, true);
   }
+
+  /* ---------- From shape to shape with the arrow keys ---------- */
+  const ARROWS = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [1, -1], ArrowDown: [1, 1] };   // across or down, and which way
+  const BACK = { ArrowLeft: 'ArrowRight', ArrowRight: 'ArrowLeft', ArrowUp: 'ArrowDown', ArrowDown: 'ArrowUp' };
+  let cameFrom = null;   // { at, key, id }: from the shape `at`, this key goes back to `id`
+
+  // Where a shape is, across and down: [start, end] each.
+  function extentOf(id) {
+    const rects = drawnAs(id).map((el) => el.getBoundingClientRect()).filter((r) => r.width || r.height);
+    if (!rects.length) return null;
+    return [[Math.min(...rects.map((r) => r.left)), Math.max(...rects.map((r) => r.right))], [Math.min(...rects.map((r) => r.top)), Math.max(...rects.map((r) => r.bottom))]];
+  }
+
+  const gap = (a, b) => Math.max(0, b[0] - a[1], a[0] - b[1]);
+
+  // Which way a diagram flows: 0 for across, 1 for down. Nearly all links have a gap between their
+  // ends that way, and only some of them the other way.
+  function flowOf(g) {
+    if (g.flow === undefined) {
+      const gaps = [0, 0];
+      for (const n of g.nodes.values()) {
+        const from = n.out.length && extentOf(n.id);
+        for (const { to } of from ? n.out : []) {
+          const there = to !== n && extentOf(to.id);
+          if (there) [0, 1].forEach((axis) => { if (gap(from[axis], there[axis]) > 0) gaps[axis]++; });
+        }
+      }
+      g.flow = gaps[0] >= gaps[1] ? 0 : 1;
+    }
+    return g.flow;
+  }
+
+  // The next shape in a direction: one that is linked, if the links go that way, or else the nearest.
+  function shapeTowards(id, key) {
+    const g = diagramGraph();
+    const own = g && (g.nodes.get(id) || { in: [], out: [] });   // a link has no links of its own
+    const here = own && extentOf(id);
+    if (!here) return '';
+    const inView = focus ? reach(focus.id, focus.dir, focus.direct).nodes : null;   // not to what is faded
+    if (cameFrom && cameFrom.at === id && cameFrom.key === key && g.nodes.has(cameFrom.id) && (!inView || inView.has(cameFrom.id))) return cameFrom.id;
+    const linkedTo = new Set([...own.in, ...own.out].map((l) => l.to.id));
+    const [axis, sign] = ARROWS[key];
+    const between = (a, b) => (b[0] + b[1] - a[0] - a[1]) / 2;   // from middle to middle
+    let best = '';
+    let least = Infinity;
+    for (const n of g.listed) {
+      if (n === own || n.box || (inView && !inView.has(n.id))) continue;
+      const there = extentOf(n.id);
+      const ahead = there ? between(here[axis], there[axis]) * sign : 0;
+      if (ahead < 1) continue;
+      // The gaps between the edges count most, so that a large shape is as near as it looks.
+      const aside = gap(here[1 - axis], there[1 - axis]);
+      const off = Math.abs(between(here[1 - axis], there[1 - axis]));
+      const cost = gap(here[axis], there[axis]) + 2 * aside + .3 * off + .1 * ahead
+        - (linkedTo.has(n.id) && (axis === flowOf(g) || !aside) && gap(here[axis], there[axis]) ? 1e6 : 0)
+        + (aside && off > 2.5 * ahead ? 1e6 : 0);   // what is far to the side comes last, but can be reached
+      if (cost < least) { best = n.id; least = cost; }
+    }
+    return best;
+  }
+
+  // Some shapes have a nearer one on every side. In order, each has its turn.
+  function shapeInOrder(id, by) {
+    const inView = focus ? reach(focus.id, focus.dir, focus.direct).nodes : null;
+    const list = diagramGraph().listed.filter((n) => !inView || inView.has(n.id));
+    const at = list.findIndex((n) => n.id === id);
+    return at === -1 ? (list[0] || { id: '' }).id : list[(at + by + list.length) % list.length].id;
+  }
+  const TURNS = { PageDown: 1, PageUp: -1 };
+
+  function walk(key) {
+    if (!diagramGraph()) return;
+    const from = picked;
+    const to = TURNS[key] ? shapeInOrder(from, TURNS[key]) : shapeTowards(from, key);
+    if (!to) return;
+    showSource(to, false);
+    cameFrom = TURNS[key] ? null : { at: to, key: BACK[key], id: from };
+    showArea(drawnAs(to), false, true);
+    announce(to);
+  }
+
+  // For screen readers, which can't follow the glow.
+  function announce(id) {
+    const n = diagramGraph() && graph.nodes.get(id);
+    const count = (list, word) => `${list.length} link${list.length === 1 ? '' : 's'} ${word}`;
+    $('canvas-says').textContent = n ? [n.label, n.parent && `in ${n.parent.label}`, (n.in.length || n.out.length) && `${count(n.in, 'in')}, ${count(n.out, 'out')}`].filter(Boolean).join(', ') : '';
+  }
+
+  // Picks a shape to start from: the one that glows, or else the first.
+  function startWalk() {
+    const g = diagramGraph();
+    if (!g || !g.listed.length) return;
+    const id = g.nodes.has(glowing) ? glowing : (g.listed.find((n) => !n.box) || g.listed[0]).id;
+    showSource(id, false);
+    showArea(drawnAs(id), false, true);
+    announce(id);
+  }
+
+  // Undo belongs to the text, which has to have the focus for it.
+  function undoFromCanvas(command) {
+    if (picked) pickNext = picked;
+    inEditor(() => { code.focus({ preventScroll: true }); document.execCommand(command); });
+    viewportEl.focus({ preventScroll: true });
+  }
+
+  viewportEl.addEventListener('keydown', (e) => {
+    const mod = isMac ? e.metaKey : e.ctrlKey;
+    const key = e.key.toLowerCase();
+    if (mod && !e.altKey && (key === 'z' || key === 'y')) undoFromCanvas(key === 'y' || e.shiftKey ? 'redo' : 'undo');
+    else if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    else if (picked && (ARROWS[e.key] || TURNS[e.key])) walk(e.key);
+    else if (e.key === 'Enter') { if (picked) showSource(picked, true); else startWalk(); }
+    else if (picked && e.key === 'Delete') deleteShape();
+    else return;
+    e.preventDefault();
+    e.stopImmediatePropagation();   // without a shape, the same keys move the canvas
+  }, true);
 
   /* ---------- The outline ---------- */
   function toggleOutline() {
@@ -4802,7 +4940,7 @@ flowchart LR
       run: () => setLayout(l.value), active: () => state.layout === l.value
     })),
     { id: 'view.fit', group: 'View', title: 'Zoom to fit', keys: 'Alt+0', run: () => fitView({ cap: 4 }) },
-    { id: 'view.reveal', group: 'View', title: 'Show in the diagram', sub: 'The shape at the cursor', keys: 'Alt+Enter', run: showInDiagram },
+    { id: 'view.reveal', group: 'View', title: 'Go to the shape in the diagram', sub: 'Then on with the arrow keys', keys: 'Alt+Enter', run: showInDiagram },
     { id: 'view.outline', group: 'View', title: 'Outline', sub: 'Find anything in the diagram', keys: 'Alt+O', run: toggleOutline, active: () => state.outline },
     { id: 'view.focus', group: 'View', title: 'Focus on an element', sub: 'What it leads to, and what leads to it', keys: 'Alt+I', run: () => toggleFocus(), active: () => !!focus },
     { id: 'view.actual', group: 'View', title: 'Zoom to 100%', run: zoomActual },
