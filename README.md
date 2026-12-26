@@ -308,7 +308,7 @@ Pick an arrow of a flowchart and choose **Refactor…** (<kbd>Alt</kbd>+<kbd>T</
 
 | Refactoring | What it draws |
 | --- | --- |
-| Send it through a message broker | A broker in between. An outbox, a record of the messages that were had already, and a dead letter queue can be added. |
+| Send it through a message broker | A broker in between. An outbox, a record of the messages that were had already, and a dead letter queue can be added. It says what is guaranteed then, and what isn’t. |
 | Add a circuit breaker | The words on the arrow, as it is a part of the caller, and another answer while it is open |
 | Put an anti-corruption layer in between | The layer, in the group of the side that it is on |
 | Put a cache in front | A cache that the caller fills (cache-aside), or one that asks itself (read-through) |
@@ -587,6 +587,8 @@ The patterns are in catalogues, each with its own scope, from a whole company do
 | Security | Who may do what | Zero trust, OAuth 2.0, identity federation |
 
 Each pattern says when to use it, what you gain and what it costs. **Compare with** leads to the ones like it, also in other catalogues, and says what the difference is. Parameters, such as the names of the services or the flow of OAuth, change the preview as you type. Names stay as you type them, however long they are. That includes words with a meaning for Mermaid, such as “direction LR” or `<b>`: they are written so that Mermaid takes them for text. Before a diagram is opened or inserted, the editor makes sure that every name you typed is in it, and that Mermaid reads the same parts as with harmless words. Otherwise it doesn’t use it. When something can’t be used, such as a line without a colon or a number out of its range, the field says what and why. Two elements with the same name, such as a client and a service, are drawn as one, and the field says that as well. **New diagram** starts with it. **Insert into my diagram** adds it at the end of the text:
+
+**Guarantees and assumptions.** The 30 patterns that pass messages or changes on, or that deal with failures, also say what they promise and what that takes for granted, as far as it applies: delivery semantics, persistence, ordering, duplicate handling, recovery and the effect for the business. A channel with acknowledgements, for example, delivers at least once, so a task that has to count once needs a check where its result is saved. The refactoring [Send it through a message broker](#refactor) says the same for the parts you choose. No product is named, as settings and limits change: check what holds in your system in the documentation of what you use. The texts were compared in December 2026 with RabbitMQ on [reliability](https://www.rabbitmq.com/docs/reliability) and [confirmations](https://www.rabbitmq.com/docs/confirms), AWS on the [transactional outbox](https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html) and [queues](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/standard-queues-at-least-once-delivery.html), the [design of Kafka](https://kafka.apache.org/41/design/design/) and the [Enterprise Integration Patterns](https://www.enterpriseintegrationpatterns.com/patterns/messaging/).
 
 - Where your diagram has an element of the same name already, the pattern links to that one. New elements get names that are still free.
 - Nothing that was there changes, and one undo takes the pattern back.

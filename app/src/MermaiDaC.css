@@ -971,6 +971,14 @@ kbd:empty { display: none; }
 .is-anti #tpl-notes { grid-template-columns: repeat(2, 1fr); gap: 14px 22px; }
 #tpl-notes dt, #tpl-see h3 { margin: 0 0 3px; font-size: 12.5px; font-weight: 600; color: var(--fg-0); }
 #tpl-notes dd { margin: 0; }
+/* What a pattern promises, and what that takes for granted. */
+#tpl-holds { padding: 13px 20px 16px; border-top: 1px solid var(--line); }
+.holds h3 { margin: 0; font-size: 12.5px; font-weight: 600; color: var(--fg-0); }
+.holds dl { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 22px; margin: 8px 0 0; }
+.holds dt { font-size: 12px; font-weight: 600; color: var(--fg-0); }
+.holds dd { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--fg-1); }
+.holds p { margin: 10px 0 0; font-size: 12px; line-height: 1.5; color: var(--fg-2); }
+#advice-holds { grid-column: 1 / -1; }
 #tpl-see { padding: 13px 20px 16px; border-top: 1px solid var(--line); }
 #tpl-see-list { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 14px; margin: 4px -8px 0; }
 :is(#tpl-see-list, .tpl-others) button { padding: 5px 8px; border-radius: 8px; font-size: 12px; line-height: 1.45; text-align: left; color: var(--fg-1); }
@@ -1291,7 +1299,7 @@ kbd:empty { display: none; }
   .tpl-settings { border-top: 1px solid var(--line); }
   .tpl-foot { position: sticky; bottom: 0; background: var(--bg-1); }
   #st-doc { display: none; }   /* the dot beside the file name says the same */
-  .advice-more, .wg-top, .ck-form { grid-template-columns: 1fr; }
+  .advice-more, .wg-top, .ck-form, .holds dl { grid-template-columns: 1fr; }
   .dialog .wg-short { flex-basis: 100%; }
   .notice { flex-wrap: wrap; justify-content: flex-end; }
   .notice p { flex-basis: calc(100% - 24px); }

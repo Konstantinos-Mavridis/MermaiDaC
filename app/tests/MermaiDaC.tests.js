@@ -483,6 +483,37 @@
         for (const [other, why] of p.see) ok(PatternLibrary.BY_ID.has(other) && other !== p.id && why, `${p.id} is compared with ${other}`);
       }
     });
+    // What passes messages or changes on, or deals with failures, says what it promises and what that takes for granted.
+    const TITLES = ['Delivery semantics', 'Persistence', 'Ordering', 'Duplicate handling', 'Recovery', 'Business effect'];
+    const promising = [...PatternLibrary.BY_ID.values()].filter((p) => p.guarantees);
+    await check('patterns for reliability say what they promise, and what that takes for granted', () => {
+      const groups = PatternLibrary.COLLECTIONS.flatMap((c) => c.groups);
+      for (const p of groups.filter((g) => ['Reliability', 'Availability'].includes(g.label)).flatMap((g) => g.patterns)) ok(p.guarantees, `${p.id} doesn\u2019t`);
+      for (const id of ['outbox', 'saga', 'cdc', 'streaming', 'event-bus', 'message-broker', 'point-to-point-channel', 'publish-subscribe-channel', 'guaranteed-delivery', 'dead-letter-channel', 'competing-consumers', 'durable-subscriber', 'idempotent-receiver', 'transactional-client']) ok(PatternLibrary.BY_ID.get(id).guarantees, `${id} doesn\u2019t`);
+      for (const { id, guarantees } of promising) {
+        ok(guarantees.length > 2, `${id} says only ${guarantees.length}`);
+        equal(guarantees.map(([title]) => TITLES.indexOf(title)), guarantees.map(([title]) => TITLES.indexOf(title)).sort((a, b) => a - b), `the order for ${id}`);
+        for (const [title, text] of guarantees) ok(TITLES.includes(title) && /^[A-Z].*[.]$/.test(text) && text.length < 230, `${id}, ${title}: ${text}`);
+      }
+      return `${promising.length} patterns`;
+    });
+    await check('and none of their other texts promises more than a broker can keep', () => {
+      const wrong = promising.flatMap((p) => ['desc', 'when', 'gains'].filter((part) => /\b(?:exactly (?:one|once)|(?:handled|done|delivered) once|no message|nothing (?:is|gets)? ?(?:lost|missed|disappears)|never (?:lost|miss\w*|out of step)|guarantees? that|without (?:any )?loss)\b/i.test(p[part])).map((part) => `${p.id}: ${p[part]}`));
+      equal(wrong, [], 'the texts');
+    });
+    await check('it is shown with the pattern, and only there', () => {
+      const rows = () => (isOpen('tpl-holds') ? [...$('tpl-holds-list').querySelectorAll('dt')].map((dt) => dt.textContent) : null);
+      const seen = [], wasOpen = isOpen('modal-templates');
+      if (wasOpen) $('tpl-close').click();
+      for (const id of ['point-to-point-channel', 'value-object', 'bulkhead']) { openPattern(id); seen.push(rows()); $('tpl-close').click(); }
+      equal(seen, [TITLES, null, ['Delivery semantics', 'Recovery', 'Business effect']], 'the properties of a channel, a value object and a bulkhead');
+      $('btn-templates').click();
+      tab('templates').click();
+      document.querySelector('#tpl-grid [data-tpl="pie"]').click();
+      equal(rows(), null, 'the properties of a pie chart');
+      $('tpl-close').click();
+      if (wasOpen) $('btn-templates').click();   // for the checks after this one
+    });
     await check('all design patterns, in their families', () => {
       tab('design').click();
       const titles = () => cards().map((c) => c.querySelector('.tpl-title').textContent);
@@ -7235,8 +7266,8 @@
       await refactors('HTTP');
       equal([$('advice-title').textContent, wayTitles()], ['Refactor Order Service \u2192 Payment Service', [BROKER, BREAKER, LAYER, CACHE]], 'the title and the refactorings');
       const [first] = [...$('advice-ways').querySelectorAll('small')].map((one) => one.textContent);
-      equal(first, 'Order Service no longer waits for Payment Service, and goes on when Payment Service is down. The cost: the answer comes later, and there is a broker to run.', 'the first one');
-      equal([listed('advice-changes').length, listed('advice-decide').length, $('advice-keep').checked, source()], [4, 4, false, CALL], 'the consequences, the decisions, the comments and the text');
+      equal(first, 'Order Service no longer waits for Payment Service, and goes on when Payment Service is down, as long as the broker is there. The cost: the answer comes later, and there is a broker to run.', 'the first one');
+      equal([listed('advice-changes').length, listed('advice-decide').length, $('advice-keep').checked, source()], [4, 5, false, CALL], 'the consequences, the decisions, the comments and the text');
     });
     const Q = '\n    MessageBroker@{ shape: h-cyl, label: "Message broker" }';
     const cases = {
@@ -7265,8 +7296,23 @@
       await refactors('HTTP');
       ok(listed('advice-changes').some((one) => one.endsWith('the message is lost.')) && listed('advice-decide').includes('What does Payment Service do with a message that it has had already?'), `it says ${listed('advice-changes')} ${listed('advice-decide')}`);
       await ticks('outbox', 'twice', 'dead');
-      ok(listed('advice-changes').some((one) => /can\u2019t come apart/.test(one)) && listed('advice-changes').includes('A message can still arrive twice, and Payment Service notices.'), `it says ${listed('advice-changes')}`);
-      equal(listed('advice-decide'), ['What does Order Service do until the answer is there?', 'How long are messages kept, and how often is delivery tried again?', 'Who looks at the dead letter queue, and when?'], 'the decisions');
+      ok(listed('advice-changes').some((one) => /in one transaction\. The relay sends it afterwards, and after a crash perhaps again/.test(one)) && listed('advice-changes').includes('A message can still arrive twice, and Payment Service can notice it.'), `it says ${listed('advice-changes')}`);
+      equal(listed('advice-decide'), ['What does Order Service do until the answer is there?', 'How long are messages kept, and how often is delivery tried again?', 'Which messages have to stay in order, such as those about one customer?', 'Who looks at the dead letter queue, and when?'], 'the decisions');
+      $('advice-cancel').click();
+    });
+    await check('what a broker promises, and what that takes for granted, follows them as well', async () => {
+      const holds = () => (isOpen('advice-holds') ? Object.fromEntries([...$('advice-holds-list').querySelectorAll('div')].map((one) => [one.querySelector('dt').textContent, one.querySelector('dd').textContent])) : null);
+      await refactors('HTTP');
+      const bare = holds();
+      equal(Object.keys(bare), ['Delivery semantics', 'Persistence', 'Ordering', 'Duplicate handling', 'Recovery', 'Business effect'], 'the properties');
+      ok(/^At least once, if Payment Service confirms/.test(bare['Delivery semantics']) && /Nothing here notices them yet/.test(bare['Duplicate handling']) && /doesn\u2019t promise/.test(bare['Business effect']), show(bare));
+      await ticks('outbox', 'twice', 'dead');
+      const all = holds();
+      ok(/for the relay/.test(all.Persistence) && /in the same transaction as its work/.test(all['Duplicate handling']) && /dead letter queue/.test(all.Recovery) && /needs a check of its own/.test(all['Business effect']), show(all));
+      await takesWay(BREAKER);
+      equal(Object.keys(holds()), ['Delivery semantics', 'Duplicate handling', 'Recovery', 'Business effect'], 'the properties of a circuit breaker');
+      await takesWay(LAYER);
+      equal(holds(), null, 'what a layer promises about messages');
       $('advice-cancel').click();
     });
     await check('the open decisions as comments', async () => {

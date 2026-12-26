@@ -7723,8 +7723,8 @@ A message broker, as it decouples payment processing from orders.
   const otherCallers = (version, link) => version.links.filter((l) => l.way === 'on' && l.to === link.to && l.from !== link.from).length;
   const REFACTORINGS = [{
     id: 'broker', title: 'Send it through a message broker',
-    gives: ({ a, b }) => `${a} no longer waits for ${b}, and goes on when ${b} is down.`, costs: () => 'the answer comes later, and there is a broker to run.',
-    options: ({ a, b }) => [['outbox', `Save it with an outbox, so that ${a} loses no message`], ['twice', `Let ${b} remember what it has had`], ['dead', 'Keep what can’t be delivered in a dead letter queue']],
+    gives: ({ a, b }) => `${a} no longer waits for ${b}, and goes on when ${b} is down, as long as the broker is there.`, costs: () => 'the answer comes later, and there is a broker to run.',
+    options: ({ a, b }) => [['outbox', 'Save it with an outbox, so that a crash between saving and sending loses no message'], ['twice', `Let ${b} remember what it has had`], ['dead', 'Keep what can’t be delivered in a dead letter queue']],
     ways: ({ link }) => ([link.from, link.to].some((e) => isStore(e) || isQueue(e) || DECISIONS.has(e.shape)) ? [] : [{ value: '' }]),
     plan(_, { version, link, a, b }, on) {
       const { from, to, says } = link;
@@ -7749,12 +7749,21 @@ A message broker, as it decouples payment processing from orders.
     },
     changes: ({ a, b }, on) => [
       `${a} gets no answer from ${b} in the same call any more.`, 'The two agree only after a while: that is eventual consistency.',
-      on.has('outbox') ? `What ${a} saves and what it sends can’t come apart, as both are in one transaction.` : `If ${a} stops between saving and sending, the message is lost.`,
-      on.has('twice') ? `A message can still arrive twice, and ${b} notices.` : 'A message can arrive twice.'
+      on.has('outbox') ? `${a} saves its change and the message about it in one transaction. The relay sends it afterwards, and after a crash perhaps again.` : `If ${a} stops between saving and sending, the message is lost.`,
+      on.has('twice') ? `A message can still arrive twice, and ${b} can notice it.` : 'A message can arrive twice.'
     ],
+    // What it promises hangs on the parts that were ticked.
+    holds: ({ a, b }, on) => PatternLibrary.asRows({
+      delivery: `At least once, if ${b} confirms a message after its work. If it counts as done before that, a crash loses it.`,
+      kept: `Has to be set up: a queue that survives a restart, messages that are stored, and a confirmation of the broker for ${on.has('outbox') ? 'the relay' : a}.`,
+      order: `At most within one queue, with one consumer${on.has('outbox') ? ' and one relay' : ''}. A message that is delivered again can come after others.`,
+      twice: on.has('twice') ? `${b} notices a repeat for as long as it keeps the record, if it saves that in the same transaction as its work.` : `Up to ${b}. Nothing here notices them yet.`,
+      recovery: on.has('dead') ? 'What wasn’t confirmed is delivered again. After the last try it goes to the dead letter queue, and waits there for somebody.' : 'What wasn’t confirmed is delivered again. How often, and what happens after that, is a setting.',
+      effect: on.has('twice') ? `Once for each message, for what ${b} saves itself. An email or a payment elsewhere needs a check of its own.` : `That ${b} does its work only once for each message, the broker doesn’t promise.`
+    }),
     decide: ({ a, b }, on) => [
       `What does ${a} do until the answer is there?`, 'How long are messages kept, and how often is delivery tried again?',
-      ...(on.has('twice') ? [] : [`What does ${b} do with a message that it has had already?`]), on.has('dead') ? 'Who looks at the dead letter queue, and when?' : 'What happens to a message that can’t be delivered?'
+      ...(on.has('twice') ? [] : [`What does ${b} do with a message that it has had already?`]), 'Which messages have to stay in order, such as those about one customer?', on.has('dead') ? 'Who looks at the dead letter queue, and when?' : 'What happens to a message that can’t be delivered?'
     ]
   }, {
     id: 'breaker', title: 'Add a circuit breaker',
@@ -7765,6 +7774,7 @@ A message broker, as it decouples payment processing from orders.
       const label = `${a} fallback`, name = nameFor(label);
       return { gone: [], relabel: { link, says: link.says ? `${link.says}, circuit breaker` : 'Circuit breaker' }, make: on.has('fallback') ? [{ name, label, shape: ['(', ')'], near: link.from }] : [], add: on.has('fallback') ? [[link.from.name, '-.->|"While it is open"|', name]] : [] };
     },
+    holds: () => PatternLibrary.BY_ID.get('circuit-breaker').guarantees,
     changes: ({ a, b }) => [`After some failures, calls of ${a} fail at once, without reaching ${b}.`, `It is a part of ${a}, so it is written on the arrow and is no service of its own.`],
     decide: ({ a, b }, on) => [`After how many failures does it open, and when is ${b} tried again?`, on.has('fallback') ? 'Which other answer is good enough?' : `What does ${a} do while it is open?`, 'Who hears about it when it opens?']
   }, {
@@ -7968,6 +7978,7 @@ A message broker, as it decouples payment processing from orders.
       const open = told(one.decide, on, way);
       $('advice-changes').replaceChildren(...rows(told(one.changes, on, way)));
       $('advice-decide').replaceChildren(...rows(open));
+      fillHolds('advice-holds', one.holds && told(one.holds, on, way));
       more.hidden = !one.decide;
       result = null;
       okBtn.disabled = true;
@@ -11202,6 +11213,11 @@ A message broker, as it decouples payment processing from orders.
     chooseView((to + n) % n);
   });
 
+  // Guarantees and assumptions, as rows of [title, text]. Without any, there is no such part.
+  function fillHolds(id, rows) {
+    $(id).hidden = !rows;
+    $(`${id}-list`).innerHTML = (rows || []).map(([title, text]) => `<div><dt>${title}</dt><dd>${esc(text)}</dd></div>`).join('');
+  }
   function showDetail(item) {
     const { pattern, type = null, question = null } = item;
     const home = homeOf(item);
@@ -11222,6 +11238,7 @@ A message broker, as it decouples payment processing from orders.
     if (question) { renderViews(); renderAboutView(); }
     $('tpl-from').textContent = [home, home.groups.find((g) => g.items.includes(item))].map((x) => x.label).join(' · ');
     $('tpl-notes').hidden = $('tpl-see').hidden = !pattern;
+    fillHolds('tpl-holds', pattern && pattern.guarantees);
     // An anti-pattern has the same places, but other questions.
     const { isAnti = false } = item;
     tplModal.classList.toggle('is-anti', isAnti);

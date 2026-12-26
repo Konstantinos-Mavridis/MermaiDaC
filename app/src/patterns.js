@@ -7,7 +7,8 @@
 
      pattern(id, title, description, when to use it, [parameters], (v) => a diagram)
 
-   What it gains and costs, and what to compare it with, is in NOTES.
+   What it gains and costs, and what to compare it with, is in NOTES. What it promises, and what that takes for
+   granted, is in GUARANTEES.
 
    A diagram is made of the pieces below: flow(...), classes(...), sequence(...) or c4(...). They name
    elements by their label, and the label decides the name in the text: "API gateway" becomes
@@ -462,7 +463,7 @@ const PatternLibrary = (() => {
         (v) => flow('LR', el(v.command, 'message'), el(v.aggregate, 'hex'), el(v.store, 'store'), v.snapshots && el('Snapshots', 'store'), el(v.projections),
           to(v.command, v.aggregate), to(v.aggregate, v.store, 'appends events'), to(v.store, v.aggregate, 'replays', '-.->'), v.snapshots && to(v.store, 'Snapshots', 'every n events', '-.->'), to(v.store, v.projections, 'updates'))),
       pattern('outbox', 'Transactional Outbox', 'Saves a change and its message together, and sends the message later.',
-        'A change in the database and a message about it must never get out of step.',
+        'A change in the database has to be followed by a message about it, also after a crash in between.',
         [name('service', 'Service', 'Order service'), name('table', 'Table', 'Orders'), name('outbox', 'Outbox', 'Outbox'), name('relay', 'Relay', 'Message relay'), name('broker', 'Broker', 'Message broker'), list('consumers', 'Consumers', 'Shipping, Billing')],
         (v) => flow('LR', el(v.service), group('One transaction', [el([v.table, v.outbox], 'store')]), el(v.relay, 'round'), el(v.broker, 'queue'), el(v.consumers),
           to(v.service, [v.table, v.outbox]), to(v.relay, v.outbox, 'reads', '-.->'), to(v.relay, v.broker, 'publishes'), to(v.broker, v.consumers)))
@@ -795,8 +796,8 @@ const PatternLibrary = (() => {
 
   const INTEGRATION = [
     { label: 'Channels', patterns: [
-      pattern('point-to-point-channel', 'Point-to-Point Channel', 'Each message reaches exactly one receiver.',
-        'A message is a task that must be done once, even if several receivers are listening.',
+      pattern('point-to-point-channel', 'Point-to-Point Channel', 'Each message is for one receiver, however many are listening.',
+        'A message is a task for one receiver, and several may be there to take it on.',
         [SENDER, CHANNEL, RECEIVER],
         (v) => flow('LR', el(v.sender), el(v.channel, 'queue'), el(v.receiver), to(v.sender, v.channel, 'order 3, 2, 1'), to(v.channel, v.receiver, 'order 1'))),
       pattern('publish-subscribe-channel', 'Publish-Subscribe Channel', 'Every subscriber gets its own copy of each message.',
@@ -815,8 +816,8 @@ const PatternLibrary = (() => {
         'A message can’t be delivered, or fails again and again, and somebody has to look at it.',
         [SENDER, CHANNEL, RECEIVER, name('dead', 'Dead letter channel', 'Dead letters'), name('operator', 'Who looks at them', 'Operator')],
         (v) => flow('LR', el(v.sender), el(v.channel, 'queue'), el(v.receiver), el(v.dead, 'queue'), el(v.operator, 'pill'), to(v.sender, v.channel), to(v.channel, v.receiver, 'delivers'), to(v.channel, v.dead, 'can’t deliver', '-.->'), to(v.dead, v.operator))),
-      pattern('guaranteed-delivery', 'Guaranteed Delivery', 'Messages are stored on disk until they have arrived.',
-        'No message may be lost, even if a system fails.',
+      pattern('guaranteed-delivery', 'Guaranteed Delivery', 'Each step stores a message before it confirms it, and keeps it until the next one has it.',
+        'Messages have to survive the crash of a system that they pass through.',
         [SENDER, CHANNEL, RECEIVER],
         (v) => flow('LR', group('Computer 1', [el(v.sender), el('Store 1', 'store'), to(v.sender, 'Store 1', 'saves first')]), el(v.channel, 'queue'), group('Computer 2', [el('Store 2', 'store'), el(v.receiver), to('Store 2', v.receiver)]), to('Store 1', v.channel), to(v.channel, 'Store 2'))),
       pattern('channel-adapter', 'Channel Adapter', 'Connects an application to messaging that knows nothing of it.',
@@ -961,8 +962,8 @@ const PatternLibrary = (() => {
         'The application’s code should call plain methods, and stay free of the messaging system.',
         [name('app', 'Application', 'Application code'), name('gateway', 'Gateway', 'Messaging gateway'), CHANNEL],
         (v) => flow('LR', group('Application', [el(v.app), el(v.gateway, 'hex'), to(v.app, v.gateway, 'calls a method')]), el(v.channel, 'queue'), to(v.gateway, v.channel, 'sends a message'))),
-      pattern('transactional-client', 'Transactional Client', 'Receiving, working and sending succeed together or not at all.',
-        'A failure half-way must not lose a message or handle it twice.',
+      pattern('transactional-client', 'Transactional Client', 'Receiving and sending count together or not at all, within one messaging system.',
+        'After a failure half-way, a message mustn’t be gone without its result being sent, or the other way round.',
         [IN, name('client', 'Client', 'Client'), OUT],
         (v) => flow('LR', el(v.input, 'queue'), group('One transaction', [el(['Receive', v.client, 'Send']), chain(['Receive', v.client, 'Send'])]), el(v.output, 'queue'), to(v.input, 'Receive'), to('Send', v.output))),
       pattern('polling-consumer', 'Polling Consumer', 'Asks for the next message when it is ready for one.',
@@ -986,10 +987,10 @@ const PatternLibrary = (() => {
         [CHANNEL, list('consumers', 'Consumers', 'Large orders, Small orders')],
         (v) => flow('LR', el(v.channel, 'queue'), el(v.consumers.map((c) => `Only: ${c}`), 'choice'), el(v.consumers), v.consumers.map((c) => [to(v.channel, `Only: ${c}`), to(`Only: ${c}`, c)]))),
       pattern('durable-subscriber', 'Durable Subscriber', 'Gets the messages that were published while it was away.',
-        'A subscriber isn’t always connected, but mustn’t miss anything.',
+        'A subscriber isn’t always connected, and has to catch up on what was published meanwhile.',
         [name('publisher', 'Publisher', 'Publisher'), name('channel', 'Channel', 'Topic'), name('durable', 'Durable subscriber', 'Durable subscriber'), name('other', 'Other subscriber', 'Other subscriber')],
         (v) => flow('LR', el(v.publisher), el(v.channel, 'queue'), el('Saved while away', 'store'), el([v.durable, v.other]), to(v.publisher, v.channel), to(v.channel, 'Saved while away'), to('Saved while away', v.durable, 'on return'), to(v.channel, v.other, 'only while connected', '-.->'))),
-      pattern('idempotent-receiver', 'Idempotent Receiver', 'Handles a message once, even if it arrives twice.',
+      pattern('idempotent-receiver', 'Idempotent Receiver', 'A message that arrives again has no further effect.',
         'The messaging system may deliver a message more than once.',
         [CHANNEL, name('receiver', 'Receiver', 'Receiver'), name('seen', 'Memory', 'IDs seen before')],
         (v) => flow('LR', el(v.channel, 'queue'), el('Seen before?', 'choice'), el(v.seen, 'store'), el(v.receiver), el('Ignored', 'pill'), to(v.channel, 'Seen before?', '1, 2, 2, 3'), to('Seen before?', v.seen, 'looks up', '<-.->'), to('Seen before?', v.receiver, 'no'), to('Seen before?', 'Ignored', 'yes', '-.->'))),
@@ -1081,7 +1082,7 @@ const PatternLibrary = (() => {
     'api-composition': ['Simple. Each service gives its latest answer, though two can come from different moments.', 'As slow as the slowest service, and unavailable when one of them is. Poor for large amounts.', { cqrs: 'a prepared copy, for large or frequent queries', 'scatter-gather': 'the same idea with messages', bff: 'often the place where it happens' }],
     cqrs: ['Reads and writes each get the best model, and scale separately.', 'Twice the models, and what is read can be a little old.', { 'event-sourcing': 'often used together, but neither needs the other', 'api-composition': 'simpler, as long as the amounts are small', 'ddd-repository': 'the side that writes' }],
     'event-sourcing': ['A complete history, and new views of the past can be made at any time.', 'Hard to change old events, and to query without projections. Deleting personal data is difficult.', { cqrs: 'provides the views to query', 'domain-event': 'what is stored', memento: 'keeps states instead of changes', 'message-store': 'keeps messages to look at, not as the truth' }],
-    outbox: ['Each stored change leaves a message for the relay, and none is sent for a change that failed.', 'Messages can arrive twice, and the relay needs looking after.', { 'guaranteed-delivery': 'the same promise from the messaging system', 'idempotent-receiver': 'copes with messages that arrive twice', cdc: 'one way to build the relay', 'transactional-client': 'when database and messaging share a transaction' }],
+    outbox: ['Each stored change leaves a message for the relay, and none is sent for a change that failed.', 'Messages can arrive twice, and the relay needs looking after.', { 'guaranteed-delivery': 'the same care inside the messaging system', 'idempotent-receiver': 'copes with messages that arrive twice', cdc: 'one way to build the relay', 'transactional-client': 'when database and messaging share a transaction' }],
     'circuit-breaker': ['Failures don’t spread, callers get an answer at once, and the service can recover.', 'The limits take some tuning, and you need an answer for when it is open.', { retry: 'for short failures; put it inside the breaker', bulkhead: 'limits the damage, whatever the cause', proxy: 'how it is usually built' }],
     bulkhead: ['One failing dependency leaves the others alone.', 'Some resources stay unused, and the sizes have to be chosen.', { 'circuit-breaker': 'stops the calls altogether', 'competing-consumers': 'a pool for work instead of calls' }],
     retry: ['Hides short failures from people and other systems.', 'Adds load to a service in trouble, and needs calls that can be repeated safely.', { 'circuit-breaker': 'stops when it doesn’t help', 'idempotent-receiver': 'makes repeating safe', 'dead-letter-channel': 'where messages go after the last try' }],
@@ -1150,12 +1151,12 @@ const PatternLibrary = (() => {
     visitor: ['New operations without touching the classes, each in one place.', 'A new class of element changes every visitor.', { iterator: 'goes through elements, but does nothing with them', composite: 'what it often visits', interpreter: 'often uses it' }],
 
     /* ---------- Integration: channels ---------- */
-    'point-to-point-channel': ['Each message is handled once, and several receivers can share the work.', 'A second interested system gets nothing.', { 'publish-subscribe-channel': 'a copy for everyone', 'competing-consumers': 'several receivers on it' }],
+    'point-to-point-channel': ['One receiver takes on each message, and several can share the work.', 'A second interested system gets nothing.', { 'publish-subscribe-channel': 'a copy for everyone', 'competing-consumers': 'several receivers on it' }],
     'publish-subscribe-channel': ['New subscribers can join without changing the publisher.', 'You don’t see who listens, and everyone gets everything.', { 'point-to-point-channel': 'for one receiver', 'recipient-list': 'the sender’s side decides who gets it', observer: 'the same idea inside a program', 'durable-subscriber': 'for those who aren’t always there' }],
     'datatype-channel': ['Receivers know what to expect without looking into the message.', 'Many channels to set up and manage.', { 'content-based-router': 'sorts a channel with mixed messages', 'selective-consumer': 'picks its own from a mixed channel' }],
     'invalid-message-channel': ['Mistakes become visible, and don’t hold up the rest.', 'Somebody has to look into it.', { 'dead-letter-channel': 'for messages that couldn’t be delivered', 'message-filter': 'drops what isn’t wanted, rather than what is wrong' }],
-    'dead-letter-channel': ['Nothing disappears, and one bad message doesn’t block the queue.', 'Needs an alarm, and a way to send messages again.', { 'invalid-message-channel': 'arrived, but can’t be understood', 'message-expiration': 'one of the reasons a message ends here', retry: 'what should happen before' }],
-    'guaranteed-delivery': ['Messages survive a crash on either side.', 'Slower, and takes disk space while a receiver is away.', { outbox: 'includes the change in your database', 'durable-subscriber': 'the same for subscribers that are away', 'idempotent-receiver': 'they may arrive twice' }],
+    'dead-letter-channel': ['What can’t be delivered is put aside where somebody can look at it, and one bad message doesn’t block the queue.', 'Needs an alarm, and a way to send messages again.', { 'invalid-message-channel': 'arrived, but can’t be understood', 'message-expiration': 'one of the reasons a message ends here', retry: 'what should happen before' }],
+    'guaranteed-delivery': ['A message that was confirmed survives a crash on either side, as long as the disks do.', 'Slower, and takes disk space while a receiver is away.', { outbox: 'includes the change in your database', 'durable-subscriber': 'the same for subscribers that are away', 'idempotent-receiver': 'needed as well, as messages can arrive twice' }],
     'channel-adapter': ['Connects applications that can’t be changed.', 'Depends on the inside of the application, such as its tables.', { 'messaging-gateway': 'inside the application, for its own code', adapter: 'the same idea for a class', 'service-activator': 'calls a service for a message' }],
     'messaging-bridge': ['Two messaging systems work like one, without changes to applications.', 'Must run reliably, and can deliver twice or send messages in circles.', { 'channel-adapter': 'connects an application', 'message-translator': 'when formats differ too' }],
     'message-bus': ['Applications can be added or removed easily.', 'Everyone has to agree on formats and channels.', { 'message-broker': 'routes as well', 'canonical-data-model': 'the common format it needs', esb: 'an architecture that is built on it' }],
@@ -1194,13 +1195,13 @@ const PatternLibrary = (() => {
 
     /* ---------- Integration: endpoints ---------- */
     'messaging-gateway': ['Code is easy to test, and the messaging system can be exchanged.', 'Can hide that an answer takes time, or never comes.', { 'channel-adapter': 'when the application can’t be changed', facade: 'the same idea for any subsystem', 'service-activator': 'the other direction' }],
-    'transactional-client': ['No message is lost or sent by mistake when something fails.', 'Slower, and usually can’t include other systems.', { outbox: 'includes your database', 'idempotent-receiver': 'accepts repeats instead', 'unit-of-work': 'the same idea within a database' }],
+    'transactional-client': ['When something fails before the end, the message comes back, and nothing was sent.', 'Slower, can’t include other systems, and many cloud services don’t have it.', { outbox: 'includes your database', 'idempotent-receiver': 'accepts repeats instead', 'unit-of-work': 'the same idea within a database' }],
     'polling-consumer': ['The receiver decides how much it takes on, and when.', 'Asks in vain, or notices late.', { 'event-driven-consumer': 'is called at once', iterator: 'the same idea for a collection' }],
     'event-driven-consumer': ['Reacts at once, and doesn’t ask in vain.', 'Can be overwhelmed when many messages arrive together.', { 'polling-consumer': 'takes its time', observer: 'the same idea inside a program', serverless: 'a platform built on it' }],
     'competing-consumers': ['More consumers, more throughput, and one may fail.', 'Messages are no longer handled in order.', { 'message-dispatcher': 'one consumer that shares work out by rules', 'point-to-point-channel': 'what it needs', 'publish-subscribe-channel': 'everyone gets a copy' }],
     'message-dispatcher': ['Rules decide who does what, and one connection is enough.', 'All work goes through one part.', { 'competing-consumers': 'simpler, if it doesn’t matter who does it', 'content-based-router': 'sends to other channels' }],
     'selective-consumer': ['Fewer channels, and each consumer gets its own kind.', 'Messages that fit no one stay where they are.', { 'message-filter': 'before the receiver', 'datatype-channel': 'a channel for each kind', 'content-based-router': 'decides in one place' }],
-    'durable-subscriber': ['Nothing is missed while it is away.', 'Messages pile up if it never comes back.', { 'guaranteed-delivery': 'the same care on the sender’s side', 'publish-subscribe-channel': 'what it listens to' }],
+    'durable-subscriber': ['It catches up on what was published while it was away, for as long as that is kept.', 'Messages pile up if it never comes back.', { 'guaranteed-delivery': 'the same care on the sender’s side', 'publish-subscribe-channel': 'what it listens to' }],
     'idempotent-receiver': ['Sending again is safe, so others can simply retry.', 'Has to remember what it has seen, and for how long.', { 'transactional-client': 'tries to prevent repeats', outbox: 'a source of repeats', retry: 'relies on it', 'correlation-identifier': 'a number for another purpose' }],
     'service-activator': ['The same service for direct calls and for messages.', 'The service must cope with calls at any time, in any number.', { 'messaging-gateway': 'the other direction', 'channel-adapter': 'connects a whole application', 'service-layer': 'what it usually calls' }],
 
@@ -1213,6 +1214,233 @@ const PatternLibrary = (() => {
     'smart-proxy': ['Measures a service without changing it or its callers.', 'Has to remember each open request.', { 'wire-tap': 'only sees one direction', proxy: 'the same idea for an object', 'return-address': 'what it replaces' }],
     'test-message': ['Finds components that run, but give wrong results.', 'Test data must never reach real results.', { 'control-bus': 'says whether a component runs at all', 'wire-tap': 'looks at real messages' }]
   };
+
+  /* ============================================================
+     GUARANTEES AND ASSUMPTIONS
+     ============================================================ */
+  // What a pattern that passes messages or changes on, or that deals with failures, promises, and what that takes
+  // for granted. Each says what applies to it. No product is named: their settings and limits change, and what holds
+  // in a system is in the documentation of what it is built with. The README has the sources.
+  const PROPERTIES = { delivery: 'Delivery semantics', kept: 'Persistence', order: 'Ordering', twice: 'Duplicate handling', recovery: 'Recovery', effect: 'Business effect' };
+  const GUARANTEES = {
+    'event-bus': {
+      delivery: 'As the broker is set up: mostly at least once, and only for those that are subscribed by then.',
+      kept: 'Needs a broker that stores events. How long it keeps them decides who can still catch up.',
+      order: 'At most for events about the same thing, when they go through the same queue or partition.',
+      twice: 'Each part that reacts has to cope with an event that comes again.',
+      recovery: 'From the events that are still kept.',
+      effect: 'Consistent only after a while. That a step is missing isn’t noticed by itself.'
+    },
+    saga: {
+      delivery: 'Commands and answers come at least once at best, so each step and each undo has to bear being asked for twice.',
+      kept: 'How far the saga has come has to be saved with each step.',
+      order: 'An undo can arrive before the step that it undoes.',
+      twice: 'Up to each service, by the number of the saga and of the step.',
+      recovery: 'On or back from the saved state. An undo that fails is tried again until it works, or a person sees to it.',
+      effect: 'Others can see and use states in between. An undo is a new action, such as a refund, and doesn’t make the first one unhappen.'
+    },
+    cqrs: {
+      delivery: 'With events in between, a change can reach the side that reads late, or twice.',
+      order: 'An older change can overwrite a newer one, unless each has a version.',
+      recovery: 'What is read can be built again from what was written, as far as that is kept.',
+      effect: 'Somebody may not see their own change yet. A decision that has to be right asks the side that writes.'
+    },
+    'event-sourcing': {
+      delivery: 'Passing the events on to projections and to others is at least once at best.',
+      kept: 'Everything hangs on the event store. It needs copies and backups, like any main database.',
+      order: 'Within one aggregate, by a version number. Across several, only if the store gives one order to all.',
+      twice: 'A projection has to remember how far it has come, best in the same transaction as its data.',
+      recovery: 'By replaying the events. Effects outside, such as emails, mustn’t be replayed.',
+      effect: 'Of two changes to the same aggregate at the same time, one is refused by its version, and has to be tried again.'
+    },
+    outbox: {
+      delivery: 'At least once: the relay can crash after it has sent a message, and before it has noted that.',
+      kept: 'As safe as the database up to the relay, and after it as the broker is set up.',
+      order: 'By a number in the table, with one relay at a time for each key. Several relays, or a broker without an order, can change it.',
+      twice: 'Each consumer has to notice them, by the number of the message.',
+      recovery: 'The relay goes on with what is still in the table. While it stands still, nothing is sent, so it has to be watched.',
+      effect: 'Each change that was committed gets its message, and one that wasn’t gets none. What consumers make of it is up to them.'
+    },
+    'circuit-breaker': {
+      delivery: 'While it is open, calls don’t reach the service. A call that ran out of time may have worked all the same.',
+      twice: 'It prevents none: to try again later, a call has to be safe to repeat.',
+      recovery: 'By a few trial calls. Mostly each caller has a breaker of its own, so they don’t open and close together.',
+      effect: 'What was turned away hasn’t happened. Somebody has to decide what becomes of it.'
+    },
+    bulkhead: {
+      delivery: 'Calls over the limit wait, or are turned away.',
+      recovery: 'A full pool only gets free again with a time limit on each call.',
+      effect: 'It keeps a failure from spreading, and does nothing for the calls that fail.'
+    },
+    retry: {
+      delivery: 'More tries, and no promise: after the last one, the call has failed.',
+      kept: 'Tries that are only in memory are gone after a restart. For longer ones, use a queue.',
+      order: 'A later call can overtake one that is tried again.',
+      twice: 'A call whose answer got lost may have worked. So each try needs the same number, and a service that knows it.',
+      recovery: 'From failures that pass. One that stays, such as a wrong request, isn’t worth another try.',
+      effect: 'Without such a number, a payment can be made twice.'
+    },
+    'multi-region': {
+      kept: 'Copies mostly follow a little later, so the last writes can be lost with the main region.',
+      order: 'By the region that writes. The others are behind it, each by a time of its own.',
+      recovery: 'Another region has to become the main one, and the old one mustn’t go on writing.',
+      effect: 'Somebody can save something, and not see it in the region that they read from.'
+    },
+    'active-active': {
+      kept: 'A write waits for another site, which takes time, or the last ones can be lost with a site.',
+      order: 'There is no single order for changes at several sites at the same time.',
+      twice: 'A request that goes to another site after a failure can be carried out at both.',
+      recovery: 'The others only take over if they have room for the load.',
+      effect: 'Two sites alone can’t keep a rule such as “sell each seat once”. One of them has to own the seat, or they have to agree first.'
+    },
+    'disaster-recovery': {
+      kept: 'What wasn’t copied yet is lost. How much that may be is the recovery point objective (RPO).',
+      twice: 'Messages and jobs from before the failure can run again at the second site.',
+      recovery: 'How long it may take is the recovery time objective (RTO). It only holds if the change of sites is practised.',
+      effect: 'People and partners can have confirmations that the second site knows nothing about.'
+    },
+    cdc: {
+      delivery: 'At least once: after a crash, it goes on from the last position that it has noted.',
+      kept: 'The database has to keep its log until it was read. When that is gone, everything has to be copied again.',
+      order: 'As in the log, for a table or a key. Across partitions, it isn’t kept.',
+      twice: 'Up to those who get the changes, by the key and the position in the log.',
+      recovery: 'From the noted position, or with a new copy of everything.',
+      effect: 'It shows which rows have changed, and not what was meant by it.'
+    },
+    streaming: {
+      delivery: 'At least once. Exactly once, if the platform offers it, only covers what it reads, its state, and what it writes in the same platform.',
+      kept: 'The log, and the state of the calculation, by checkpoints or copies.',
+      order: 'Within a partition. An event can still come later than it happened.',
+      twice: 'Results that go to another system need a key, so that a repeat replaces the same entry.',
+      recovery: 'From the last checkpoint, as long as the log still has the events after it.',
+      effect: 'A figure can change when late events arrive. Say how long you wait for them.'
+    },
+    'point-to-point-channel': {
+      delivery: 'To one receiver at a time. With acknowledgements that is at least once: without an answer, the message is delivered again, perhaps to another receiver. Without them, it is at most once.',
+      kept: 'Has to be set up: a channel that survives a restart, messages that are stored, and a confirmation for the sender.',
+      order: 'Within one channel, with one receiver. Several receivers, or a second delivery, can change it.',
+      twice: 'Up to the receiver, which notices them or makes repeats harmless.',
+      recovery: 'What wasn’t acknowledged comes back. How often, and what happens after that, is a setting.',
+      effect: 'That a task is done once takes more than a channel: a number for each task, and a check where the result is saved.'
+    },
+    'publish-subscribe-channel': {
+      delivery: 'A copy for each subscription that is there when the message is published. For each, it is at least once or at most once, depending on the acknowledgements.',
+      kept: 'Without a durable subscription, a subscriber that is away gets nothing.',
+      order: 'At most within one subscription. Two subscribers can see a different order.',
+      twice: 'Each subscriber has to cope with them.',
+      recovery: 'Each subscription catches up by itself, as far back as messages are kept.',
+      effect: 'Whether all of them have acted, nobody knows unless they say so.'
+    },
+    'dead-letter-channel': {
+      delivery: 'A message gets there after the tries or the time that you set. Without such a channel, some systems drop it.',
+      kept: 'It needs the same storage as the channel itself, and messages can expire there as well.',
+      order: 'Lost for this message: those behind it go on.',
+      twice: 'Its work may have been done, when only the acknowledgement got lost. To send it again repeats that.',
+      recovery: 'By a person, or by a program that sends messages again once the cause is gone.',
+      effect: 'Until then, the order or the payment in it hasn’t happened.'
+    },
+    'guaranteed-delivery': {
+      delivery: 'At least once, from the moment that the sender has its confirmation. Without one, it has to send again.',
+      kept: 'On disk at each step. To survive the loss of a disk, it takes copies on several machines.',
+      order: 'Not promised: a step that sends again can change it.',
+      twice: 'To be expected: a step sends again when only the confirmation got lost.',
+      recovery: 'From the disk after a restart, unless messages have expired or the disk is full.',
+      effect: 'Arrived isn’t handled. What the receiver does with a message is a matter of its own.'
+    },
+    'messaging-bridge': {
+      delivery: 'At least once, if it acknowledges on one side only after the other has confirmed. The other way round, a crash loses messages.',
+      kept: 'Only what the two systems store. The bridge itself should hold nothing.',
+      order: 'With one bridge for each channel, and only until a message is sent again.',
+      twice: 'A crash between the two sides sends a message again. By a number in each message, receivers notice it.',
+      recovery: 'It goes on with what wasn’t acknowledged, for as long as the first system keeps it.'
+    },
+    'request-reply': {
+      delivery: 'Two deliveries, and each can fail. That there is no reply doesn’t say which one it was.',
+      order: 'Replies come in any order, and need a number to match them.',
+      twice: 'A request that is sent again can be handled twice, and then two replies can come.',
+      recovery: 'Needs a time limit, and a way to ask what became of a request.',
+      effect: 'Without a reply, the work may have been done. So ask again with the same number, and not with a new one.'
+    },
+    'message-expiration': {
+      delivery: 'What is too late isn’t delivered, although nobody has seen it. Some systems only look at the time when it is a message’s turn.',
+      recovery: 'Only if expired messages go to a Dead Letter Channel.',
+      effect: 'The sender isn’t told. What has to happen in any case shouldn’t expire.'
+    },
+    'message-broker': {
+      delivery: 'At most once without acknowledgements, and at least once with them on both sides. Exactly once, where it is offered, has limits, such as a time or a single product.',
+      kept: 'Has to be set up: queues that survive a restart, stored messages, and copies on several nodes.',
+      order: 'Within a queue, a partition or a group of messages, and not across them.',
+      twice: 'Up to the receivers. Some brokers remove repeats of the sender, for a while.',
+      recovery: 'What was confirmed and is still kept. A log can be read again, and a queue forgets what was acknowledged.',
+      effect: 'It moves messages, and doesn’t know whether the work was done.'
+    },
+    aggregator: {
+      delivery: 'Parts can come late, twice or never. A time limit decides, and then the result isn’t complete.',
+      kept: 'The parts that are there have to be stored before they are acknowledged, or a restart loses them.',
+      order: 'Not needed, if each part says which one it is.',
+      twice: 'A part that comes again mustn’t count again.',
+      effect: 'What a result with a part missing is worth, the business has to say.'
+    },
+    resequencer: {
+      delivery: 'A message that never comes holds up the others until a time limit. After that, there is a gap.',
+      kept: 'Those that wait have to be stored before they are acknowledged.',
+      order: 'By the numbers in the messages, and only within one sequence.',
+      twice: 'A number that was there already can be left out.'
+    },
+    'process-manager': {
+      delivery: 'Commands and answers come at least once at best, so a step can be asked for again.',
+      kept: 'The state of each process has to be saved together with the message that changed it, or a crash repeats or skips a step.',
+      order: 'Answers come in any order, also after a time limit.',
+      twice: 'Each step has to bear being asked for twice.',
+      recovery: 'From the saved state, with time limits for answers that never come.',
+      effect: 'A process can be stuck half-way. Somebody has to see that, and be able to go on.'
+    },
+    'transactional-client': {
+      delivery: 'What is received and what is sent count together, in a messaging system that has transactions.',
+      kept: 'As the channels are set up. A transaction by itself stores nothing.',
+      order: 'A message that goes back can come after others.',
+      twice: 'After a crash before the end, the message comes again, and the work in between is done again.',
+      recovery: 'The message goes back to its channel, or can be seen again after a time limit.',
+      effect: 'A database, an email or a payment isn’t part of it, and needs an outbox or an idempotent receiver.'
+    },
+    'polling-consumer': {
+      delivery: 'At most once, if it says that a message is done before the work. At least once, if it does so after it.',
+      order: 'Only while one consumer takes one message after the other.',
+      twice: 'Up to the consumer.',
+      recovery: 'What wasn’t confirmed can be fetched again after a time limit. Work that takes longer than that can be done twice.'
+    },
+    'event-driven-consumer': {
+      delivery: 'At most once, if a message counts as done when it is handed over. At least once, if the consumer confirms it after the work.',
+      order: 'Only while it handles one message after the other.',
+      twice: 'Up to the consumer.',
+      recovery: 'What wasn’t confirmed comes again. A limit for messages under way keeps it from having more than it can handle.'
+    },
+    'competing-consumers': {
+      delivery: 'To one of them at a time, and at least once: when one fails or is too slow, another gets the message.',
+      order: 'None across the consumers. To keep it for one customer, all messages about them have to go to the same consumer, as with partitions or message groups.',
+      twice: 'Two consumers can work on the same message, also at the same time. They need a common note of what was done.',
+      recovery: 'When a connection is lost or a time limit has passed, a message is given out again.',
+      effect: 'That a task counts once has to be checked where it is saved, for example by its number in the same transaction.'
+    },
+    'durable-subscriber': {
+      delivery: 'With acknowledgements, at least once for what was published since it subscribed, and nothing from before that.',
+      kept: 'The messaging system has to store the messages, and to know the subscription by its name.',
+      order: 'As published, within one channel or partition, with one reader.',
+      twice: 'Up to the subscriber, above all when it comes back.',
+      recovery: 'As far back as messages are kept. Where a limit of time or size has passed, there is a gap.',
+      effect: 'What it learns late can be out of date by then.'
+    },
+    'idempotent-receiver': {
+      delivery: 'Expects at least once. It can’t bring back a message that was lost.',
+      kept: 'Its memory has to survive a restart, and is best saved in the same transaction as the work.',
+      order: 'Not its task: an old message that comes late is a case of its own.',
+      twice: 'Noticed for as long as the numbers are kept. After that, a repeat counts as new.',
+      recovery: 'After a crash between the work and the note of it, the work is done again, unless both are one transaction.',
+      effect: 'Once, for what it saves itself. An email or a payment elsewhere needs the same number over there.'
+    }
+  };
+  // As rows of a title and a text, always in the same order.
+  const asRows = (own) => Object.entries(PROPERTIES).filter(([key]) => own[key]).map(([key, title]) => [title, own[key]]);
 
   /* ============================================================
      THE CATALOGUES
@@ -1313,6 +1541,7 @@ const PatternLibrary = (() => {
 
   const BY_ID = new Map(COLLECTIONS.flatMap((c) => c.groups.flatMap((g) => g.patterns)).map((p) => [p.id, p]));
   for (const [key, [gains, costs, see]] of Object.entries(NOTES)) Object.assign(BY_ID.get(key), { gains, costs, see: Object.entries(see) });
+  for (const [key, own] of Object.entries(GUARANTEES)) BY_ID.get(key).guarantees = asRows(own);
 
   /* ============================================================
      WRITING
@@ -1421,5 +1650,5 @@ const PatternLibrary = (() => {
   // For the questions in questions.js, which are written with the same pieces.
   const PIECES = { id, quoted, bare, link, el, to, group, flow, who, say, reply, note, block, sequence, st, go, start, states, c4el, c4rel, boundary, c4, name, valueOf, build };
 
-  return { COLLECTIONS, ANTI_PATTERNS, BY_ID, PIECES, build, remarksOn };
+  return { COLLECTIONS, ANTI_PATTERNS, BY_ID, PIECES, asRows, build, remarksOn };
 })();

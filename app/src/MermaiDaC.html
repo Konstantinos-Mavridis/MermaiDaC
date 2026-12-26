@@ -483,6 +483,11 @@
               <div><dt>What it costs</dt><dd id="tpl-costs"></dd></div>
               <div hidden><dt>Fine when</dt><dd id="tpl-fine"></dd></div>
             </dl>
+            <section class="holds" id="tpl-holds" aria-labelledby="tpl-holds-title" hidden>
+              <h3 id="tpl-holds-title">Guarantees and assumptions</h3>
+              <dl id="tpl-holds-list"></dl>
+              <p>What holds in your system depends on how it is set up. Check it in the documentation of your broker, database or platform.</p>
+            </section>
             <section id="tpl-see" aria-label="Compare with">
               <h3>Compare with</h3>
               <div id="tpl-see-list"></div>
@@ -585,6 +590,11 @@
       <div class="advice-more" id="advice-more" hidden>
         <div><h3>What changes</h3><ul id="advice-changes"></ul></div>
         <div><h3>You have to decide</h3><ul id="advice-decide"></ul><label><input type="checkbox" id="advice-keep">Write these into the diagram as comments</label></div>
+        <section class="holds" id="advice-holds" aria-labelledby="advice-holds-title" hidden>
+          <h3 id="advice-holds-title">Guarantees and assumptions</h3>
+          <dl id="advice-holds-list"></dl>
+          <p>What holds in your system depends on how it is set up. Check it in the documentation of what you use.</p>
+        </section>
       </div>
       <div class="dialog-actions">
         <button class="btn btn-soft" id="advice-cancel" type="button">Cancel</button>
