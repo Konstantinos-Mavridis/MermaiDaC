@@ -9,7 +9,7 @@
     DAY, DECIDED, DECISION_STATES, DECISIONS, decisionsIn, describeError, differencesOf, DIRECTION_WORDS, drawnBy,
     drawnVersion, ELSEWHERE, FINDINGS, findSwallowed, given, inProject, inWords, IS_DIRECTION, isAside, isFixedName, isGeneral, isIn, isLinked, isoDay, isOneSlip,
     isoToday, isQueue, isStore, KIND_WORDS, labelIn, leaving, leftOutOf, lineKinds, lineOf, linesOf, linkPairs, linkWords,
-    measuresOf, mermaidBlocks, namesIn, notChecked, openCases, ORIGINS, POINTERS, projectOf, reachOf, readCheck, readConfirmed, readDecision, readingsIn, readMarks,
+    measuresOf, mermaidBlocks, namesIn, notChecked, openCases, ORIGINS, POINTERS, projectOf, reachOf, readBreaks, readCheck, readConfirmed, readDecision, readingsIn, readMarks,
     readRuleset, reportOf, reviewOf, routesFrom, SEVERAL, standardsIn, standsFor, syntaxNodes, TABLE_HEAD,
     textsOf, titleOf, twinsOf, unitsIn, unlikeIn, versionOf, versionWithout, wayOfEdge, wayWith, whereIs, wordOf, wordsOf } = ArchitectureChecks;
 
@@ -5969,7 +5969,8 @@ architecture:
     const said = [
       isPartial && 'A line is missing from the diagram, so more could break it.',
       untyped.length && `${inWords(untyped.map(wordOf), 8)} ${untyped.length === 1 ? 'is' : 'are'} of no kind that the ruleset speaks of, so its rules for kinds don’t look at ${untyped.length === 1 ? 'it' : 'them'}. Say it with a class, as in ${esc(calledSo(untyped[0]))}:::${[...given.ruleset.kinds.keys()][0] || 'service'}.`,
-      ...notes, ...given.ruleset.notes.map((note) => `In the ruleset, ${note}.`)
+      ...notes, ...given.ruleset.notes.map((note) => `In the ruleset, ${note}.`),
+      ...readBreaks(shown.src).filter((b) => !b.why).map((b) => `Line ${b.line} says that this diagram breaks ${inWords(b.ids)}${b.because ? `, because ${b.because.replace(/[.\s]+$/, '')}` : ''}. The rules count all the same.`)
     ].filter(Boolean);
     return [`${head}${[...ruled.results].sort((a, b) => rank(a) - rank(b)).map(row).join('')}${said.map((note) => `<li class="rv-note">${esc(note)}</li>`).join('')}${foot}<li class="rv-part">What stands out</li>`, ''];
   }

@@ -1226,6 +1226,18 @@ const ArchitectureChecks = (() => {
   const textsOf = (cases, most = 8, textOf = (c) => c.text) => `${cases.slice(0, most).map(textOf).join(' ')}${cases.length > most ? ` There ${cases.length === most + 1 ? 'is one more' : `are ${cases.length - most} more`}.` : ''}`;
   function standardsIn(version, without = null) { return given.ruleset && !given.ruleset.problem ? checkRuleset(given.ruleset, version, without) : null; }
 
+  // What a broken variant says that it breaks, for a design that shows what its rules are for:
+  //   %% breaks: ORD-001, ORD-007 because the event is sent without the order being saved
+  // It changes nothing about the rules. The command line proves it, for what `--broken` names.
+  function readBreaks(src) {
+    return [...src.matchAll(/^[ \t]*(%%[ \t]*breaks:[ \t]*(.*?))[ \t]*$/gim)].map((m) => {
+      const start = m.index + m[0].indexOf('%%');
+      const [, names, because = ''] = /^(.*?)(?:\s+because\s+(.+))?$/i.exec(m[2]);
+      const ids = names.split(',').map((one) => one.trim()).filter(Boolean);
+      return { line: lineOf(src, start), start, ids, because, why: ids.length ? '' : 'write it as “ORD-001, ORD-007 because …”' };
+    });
+  }
+
   /* ---------- Decisions ---------- */
   // Architecture Decision Records are Markdown files in a folder. They are only read here, and a copy stays in this
   // browser. A diagram says what a decision is about, in a comment. It is a comment, and no property of the
@@ -3129,7 +3141,7 @@ const ArchitectureChecks = (() => {
     DAY, DECIDED, DECISION_STATES, DECISIONS, decisionsIn, describeError, differencesOf, DIRECTION_WORDS, drawnBy, drawnVersion, ELSEWHERE, elsewhereRows,
     FINDINGS, findSwallowed, given, inProject, inWords, IS_DIRECTION, isGeneral, isAside, isFixedName, isIn, isLinked, isoDay, isOneSlip,
     isoToday, isQueue, isStore, KIND_WORDS, labelIn, leaving, leftOutOf, lineKinds, lineOf, linesOf, linkPairs, linkWords,
-    measuresOf, mermaidBlocks, namesIn, notChecked, openCases, ORIGINS, POINTERS, projectOf, reachOf, readCheck, readConfirmed, readDecision, readingOf, readingsIn, readMarks, asKnown,
+    measuresOf, mermaidBlocks, namesIn, notChecked, openCases, ORIGINS, POINTERS, projectOf, reachOf, readCheck, readBreaks, readConfirmed, readDecision, readingOf, readingsIn, readMarks, asKnown,
     readRuleset, reportOf, reviewOf, routesFrom, SEVERAL, standardsIn, standsFor, syntaxNodes, TABLE_HEAD,
     textsOf, titleOf, twinsOf, unitsIn, unlikeIn, versionOf, versionWithout, wayOfEdge, wayWith, whereIs, wordOf, wordsOf };
 })();

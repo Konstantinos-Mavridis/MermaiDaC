@@ -204,6 +204,38 @@ test('what a failure must not reach, in a ruleset and in a decision', () => {
   assert.deepEqual(said(json(other, ['--decisions', 'adr', 'b.mmd'])), []);
 });
 
+test('broken variants have to break exactly the rules that they name', () => {
+  const RULESET = ['architecture:', '  rules:', '    - id: S-1', '      check: every store must have one user', '    - id: S-2', '      check: a failure of Bank must not reach Customer', '    - id: S-3', '      check: every queue must declare durable', '      severity: warning'];
+  const design = chart('Customer --> Orders', 'Orders --> DB[(DB)]', 'Orders -->|publishes| Bus:::queue', 'Bus --> Bank', 'Bus@{ durable: true }');
+  const files = (variants) => ({ 'now/rules.yml': RULESET, 'now/views/a.mmd': design, ...Object.fromEntries(Object.entries(variants).map(([name, lines]) => [`now/broken/${name}.mmd`, [...design, ...lines.map((l) => `  ${l}`)]])) });
+  const all = (variants, ...more) => json(folder(files(variants)), ['--ruleset', 'rules.yml', '--broken', 'broken', 'views', ...more]);
+  const BOTH = { one: ['Mail --> DB', '%% breaks: S-1 because mail reads the tables of orders'], two: ['Orders --> Bank', '%% breaks: s-2'] };
+
+  const right = all(BOTH, '--fail-on', 'warning');
+  assert.deepEqual([right.code, right.counts.variants, right.counts.flowcharts, said(right)], [0, { all: 2, right: 2 }, 1, ['note | variant | S-1 | 3, 7', 'note | variant | S-2 | 2, 7']]);
+  assert.equal(right.diagrams.find((d) => /one/.test(d.file)).findings[0].text, 'It breaks this rule, as it says: Mail reads the tables of orders. Orders and Mail use DB (lines 3 and 7).');
+  assert.match(run(folder(files(BOTH)), ['--ruleset', 'rules.yml', '--broken', 'broken', '.']).out, /1 flowchart checked, in 3 files\. 2 broken variants, of which all break exactly what they say\.\nPasses: nothing is wrong\.\n$/);
+
+  // One that breaks nothing proves nothing, and one that breaks more has a consequence that nobody has written down.
+  const wrong = { none: ['Mail --> Orders'], nothing: ['Orders --> Mail', '%% breaks: S-1'], more: ['Mail --> DB', 'Orders --> Bank', '%% breaks: S-1'], unknown: ['Mail --> DB', '%% breaks: S-1, S-9'], warned: ['Mail --> DB', 'Orders -->|publishes| Q:::queue', '%% breaks: S-1'], empty: ['Mail --> DB', '%% breaks:'] };
+  const results = Object.fromEntries(Object.entries(wrong).map(([name, lines]) => { const one = all({ [name]: lines }); return [name, [one.code, one.diagrams.flatMap((d) => d.findings).filter((f) => f.level === 'error').map((f) => `${f.rule} | ${f.text}`)]]; }));
+  assert.deepEqual(results, {
+    none: [1, [' | It doesn’t say which rule it breaks, as in “%% breaks: ORD-001 because …”.']],
+    nothing: [1, ['S-1 | It says that it breaks this rule, and it doesn’t: the rule is kept.']],
+    more: [1, ['S-2 | It breaks this rule as well, and doesn’t say so. A failure of Bank reaches Customer: Customer depends on Orders and Orders on Bank (lines 2 and 8).']],
+    unknown: [1, ['S-9 | It says that it breaks this rule, and the ruleset has none that is called so.']],
+    warned: [1, ['S-3 | It breaks this rule as well, and doesn’t say so. Q doesn’t declare “durable”.']],
+    empty: [1, ['S-1 | It breaks this rule as well, and doesn’t say so. Orders and Mail use DB (lines 3 and 7).', ' | Line 8 names no rule: Write it as “ORD-001, ORD-007 because …”.']]
+  });
+  assert.match(run(folder(files({ one: BOTH.one, none: wrong.none })), ['--ruleset', 'rules.yml', '--broken', 'broken', 'views']).out, /2 broken variants, of which 1 breaks exactly what they say\./);
+
+  // A diagram can't take itself out of a rule: only the command says what is a variant.
+  const own = folder(files(BOTH));
+  const alone = json(own, ['--ruleset', 'rules.yml', 'broken/one.mmd']);
+  assert.deepEqual([alone.code, said(alone)], [1, ['error | ruleset | S-1 | 3, 7', 'warning | variant | S-1 | 8']]);
+  assert.deepEqual([['--broken', 'broken', 'views'], ['--ruleset', 'rules.yml', '--broken', 'nowhere', 'views']].map((args) => { const { code, err } = run(own, args); return [code, err.trim()]; }), [[2, '--broken needs a --ruleset, whose rules the variants break.'], [2, 'There is no nowhere.']]);
+});
+
 test('in GitHub Actions: marks at the lines, and the report in the summary', () => {
   const own = folder({ 'now/a,b.mmd': chart('%% rule: A must not reach B because 100% sure: yes', 'A --> B') });
   const summary = join(own, 'summary.md');

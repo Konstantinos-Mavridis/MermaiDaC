@@ -8367,6 +8367,15 @@
   const BUS = (form, more = '') => chart(`${form}; Orders -->|publishes| Bus; Bus -->|delivers| Payments${more}`);
   const TWO_RULES = 'architecture:\n  name: Test\n  rules:\n    - id: R1\n      check: every consumer must declare idempotent\n    - id: R2\n      check: every queue must declare durable\n';
 
+  test('Ruleset: a diagram that says what it breaks', { saved: {} }, async (check) => {
+    await ready();
+    await type(BUS('Bus:::queue', '; %% breaks: R1, R2 because nobody has thought of repeats'));
+    await takesRuleset(TWO_RULES);
+    await check('is still broken, and the review says that it is meant so', () => {
+      equal([standards().map((one) => one.split(' | ')[0]), standardNotes().filter((one) => one.includes('breaks'))], [['Error', 'Error'], ['Line 5 says that this diagram breaks R1 and R2, because nobody has thought of repeats. The rules count all the same.']], 'the rules and the note');
+    });
+  });
+
   test('Reading: a queue is one for all of the editor', { saved: {} }, async (check) => {
     await ready();
     await type(BUS('Bus'));

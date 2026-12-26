@@ -30,6 +30,8 @@ Looks at .mmd, .mermaid and .md files. Folders are searched, except for hidden o
   --base <path>         the version before: another checkout of the folder you are in, or one file for one file.
                         Only what is new since then makes the check fail
   --decisions <folder>  Architecture Decision Records, whose assumptions are checked as well
+  --broken <path>       broken variants, which show what the rules are for. Each has to break exactly the rules that it
+                        names, as in %% breaks: ORD-001 because …, or it is an error. Can be given several times
   --fail-on <level>     error (as it is without this), warning, or never
   --json <file>         what was found, for other programs
   --markdown <file>     a report, as for a pull request
@@ -103,13 +105,48 @@ function findingsIn(now, was) {
   if (wasRead && now.state === 'other') found.push(find('warning', 'unchecked', '', 'It was a flowchart, and isn’t one any more. Only flowcharts can be checked.', [firstLine(now.source)]));
   if (now.state === 'other') return [...found, ...now.rules.map((r) => find('warning', 'unchecked', r.said, `It isn’t checked: ${sentence(r.why)}`, [r.line], !was || !(was.rules || []).some((one) => one.said === r.said)))];
 
-  const hadLost = new Set(wasRead ? [...was.lost.map((one) => one.text), ...was.left] : []);
-  for (const { line, words, text } of now.lost) found.push(find('warning', 'missing', '', `Line ${line} is missing from the diagram, as Mermaid takes “${words}” in it for a setting. What it says isn’t checked.`, [line], !hadLost.has(text)));
-  for (const text of now.left) found.push(find('warning', 'missing', '', `Something is missing from the diagram, and isn’t checked. Mermaid says: ${sentence(text)}`, [], !hadLost.has(text)));
+  found.push(...missingIn(now, new Set(wasRead ? [...was.lost.map((one) => one.text), ...was.left] : [])));
+  // Only what the command names is a broken variant, or a diagram could take itself out of a rule.
+  const hadBreaks = new Set(was ? checks.readBreaks(was.source).map((b) => b.ids.join()) : []);
+  for (const b of checks.readBreaks(now.source)) found.push(find('warning', 'variant', b.ids.join(', '), 'It says that it breaks this. That only counts for what --broken names, so it changes nothing here.', [b.line], !hadBreaks.has(b.ids.join())));
   const differences = wasRead ? checks.differencesOf(was.version, now.version, { isPartial: was.version.isPartial || now.version.isPartial }) : null;
   if (differences) found.push(...newRules(differences)); else found.push(...ownRules(now.rules, was));
   found.push(...standards(now.version, differences, wasRead ? was.version : null), ...decisions(now.version, differences), ...kinds(now.version, wasRead ? was.version : null));
   return Object.assign(found, { differences });
+}
+
+function missingIn(now, hadLost = new Set()) {
+  return [
+    ...now.lost.map(({ line, words, text }) => find('warning', 'missing', '', `Line ${line} is missing from the diagram, as Mermaid takes “${words}” in it for a setting. What it says isn’t checked.`, [line], !hadLost.has(text))),
+    ...now.left.map((text) => find('warning', 'missing', '', `Something is missing from the diagram, and isn’t checked. Mermaid says: ${sentence(text)}`, [], !hadLost.has(text)))
+  ];
+}
+
+// A broken variant shows what a rule is for. It has to break exactly the rules that it names: one that breaks nothing
+// proves nothing, and one that breaks more has a consequence that nobody has written down.
+function variantFindings(now) {
+  if (now.state === 'unreadable') return findingsIn(now, null);
+  if (now.state === 'other') return [find('error', 'variant', '', 'Only a flowchart can be a broken variant, as only flowcharts are checked.', [firstLine(now.source)])];
+  const { results } = checks.standardsIn(now.version), named = checks.readBreaks(now.source), found = missingIn(now), told = new Set();
+  const casesOf = (r) => checks.textsOf(checks.openCases(r), 4), linesOf = (r) => checks.openCases(r).flatMap((c) => c.lines);
+  if (!named.length) found.push(find('error', 'variant', '', 'It doesn’t say which rule it breaks, as in “%% breaks: ORD-001 because …”.', [firstLine(now.source)]));
+  for (const { line, ids, because, why } of named) {
+    if (why) found.push(find('error', 'variant', '', `Line ${line} names no rule: ${sentence(why)}`, [line]));
+    for (const id of ids) {
+      const r = results.find((one) => one.rule.id.toLowerCase() === id.toLowerCase());
+      if (!r) { found.push(find('error', 'variant', id, 'It says that it breaks this rule, and the ruleset has none that is called so.', [line])); continue; }
+      told.add(r);
+      if (r.state === 'broken') found.push(find('note', 'variant', ruleName(r.rule), `It breaks this rule, as it says${because ? `: ${sentence(because)}` : '.'} ${casesOf(r)}`, linesOf(r)));
+      else found.push(find('error', 'variant', ruleName(r.rule), `It says that it breaks this rule, and it doesn’t: ${{ kept: 'the rule is kept', approved: 'all cases are approved', idle: 'there is nothing to check for it', unread: 'that isn’t certain' }[r.state]}${r.why ? `, as ${r.why}` : ''}.`, [line]));
+    }
+  }
+  for (const r of results) {
+    if (told.has(r) || r.rule.why) continue;
+    if (r.state === 'broken') found.push(find('error', 'variant', ruleName(r.rule), `It breaks this rule as well, and doesn’t say so. ${casesOf(r)}`, linesOf(r)));
+    else if (r.state === 'unread') found.push(find('warning', 'unchecked', ruleName(r.rule), `It isn’t certain whether it is kept: ${sentence(r.why)}`));
+  }
+  for (const r of now.rules) if (r.state === 'broken') found.push(find('error', 'variant', r.said, `It breaks a rule of its own, and only those of the ruleset can be named. ${checks.aboutRoutes(r)}`, [r.line]));
+  return found;
 }
 
 // The rules in the diagram.
@@ -230,7 +267,11 @@ async function check(options, inputs) {
     if (own.startsWith('..') || isAbsolute(own)) throw new Unusable(`${path} isn’t in the folder you are in, so --base doesn’t tell what it was before.`);
     return join(base, own);
   };
-  const files = [...new Set(paths.flatMap(filesIn))];
+  const variants = (options.broken || []).map((one) => { if (!existsSync(one)) throw new Unusable(`There is no ${one}.`); return resolve(one); }).flatMap(filesIn);
+  if (options.broken && !given.ruleset) throw new Unusable('--broken needs a --ruleset, whose rules the variants break.');
+  if (options.broken && !variants.length) throw new Unusable(`There is no diagram in ${options.broken.join(', ')}, so no broken variant was checked.`);
+  const isVariant = new Set(variants);
+  const files = [...new Set([...paths.flatMap(filesIn), ...variants])];
   const nameOf = (path) => { const own = relative(here, path); return slashes(own && !own.startsWith('..') && !isAbsolute(own) ? own : path); };
   const before = new Map();   // the name of a file now: its path in the version before
   if (isPair) before.set(nameOf(files[0]), base);
@@ -251,6 +292,14 @@ async function check(options, inputs) {
     const file = nameOf(path);
     let old = before.has(file) ? file : '';
     if (!old && base) { const from = moved.get(readFileSync(path, 'utf8')); if (from && !taken.has(from)) { old = from; taken.add(from); } }
+    if (isVariant.has(path)) {
+      for (const d of diagramsIn(path)) {
+        if (!d.source.trim()) continue;
+        const now = await read(d);
+        diagrams.push({ file, label: labelOf(d), heading: d.heading, id: d.id, state: now.state, type: now.type, line: firstLine(d.source), isNew: false, isSame: true, isVariant: true, found: variantFindings(now), differences: null, kinds: [] });
+      }
+      continue;
+    }
     const own = diagramsIn(path), was = old ? diagramsIn(before.get(old)) : [];
     const { pairs, gone: lost } = pairUp(own, was);
     gone.push(...lost.map((d) => ({ file: old, ...d })));
@@ -263,7 +312,7 @@ async function check(options, inputs) {
   }
   for (const [name, path] of before) if (!names.has(name) && !taken.has(name)) gone.push(...diagramsIn(path).map((d) => ({ file: name, ...d })));
   if (!diagrams.length) throw new Unusable(`There is no Mermaid diagram in ${inputs.join(', ')}, so nothing was checked.`);
-  if (base && diagrams.every((d) => d.isNew)) notes.push({ level: 'warning', text: `None of the diagrams is in the version before, ${options.base}. Is that the right place?` });
+  if (base && diagrams.some((d) => !d.isVariant) && diagrams.every((d) => d.isNew || d.isVariant)) notes.push({ level: 'warning', text: `None of the diagrams is in the version before, ${options.base}. Is that the right place?` });
   for (const one of gone) {
     const rules = checks.checkRules(one.source, null, 'gone').length;
     notes.push({ level: rules ? 'warning' : 'note', text: `${one.file}${labelOf(one) ? `, ${labelOf(one)},` : ''} is gone${rules ? `, and with it ${count(rules, 'rule')}` : ''}.` });
@@ -275,18 +324,19 @@ async function check(options, inputs) {
 function resultOf({ diagrams, notes, hasBase }, failOn) {
   const found = diagrams.flatMap((d) => d.found);
   const numbers = Object.fromEntries(LEVELS.map((level) => [level, { new: found.filter((f) => f.level === level && f.isNew).length, known: found.filter((f) => f.level === level && !f.isNew).length }]));
-  const flowcharts = diagrams.filter((d) => d.state === 'read').length, unreadable = diagrams.filter((d) => d.state === 'unreadable').length, others = diagrams.filter((d) => d.state === 'other').length;
+  const variants = diagrams.filter((d) => d.isVariant), right = variants.filter((d) => !d.found.some((f) => f.level === 'error')).length;
+  const flowcharts = diagrams.filter((d) => d.state === 'read' && !d.isVariant).length, unreadable = diagrams.filter((d) => d.state === 'unreadable').length, others = diagrams.filter((d) => d.state === 'other').length;
   const isFailure = failOn !== 'never' && (numbers.error.new > 0 || (failOn === 'warning' && numbers.warning.new > 0));
   const what = [numbers.error.new && count(numbers.error.new, 'error'), numbers.warning.new && count(numbers.warning.new, 'warning')].filter(Boolean).join(' and ');
   const known = numbers.error.known + numbers.warning.known;
   const isOne = numbers.error.new + numbers.warning.new === 1;
   const says = `${isFailure ? 'Fails' : 'Passes'}: ${what ? `${what}${hasBase ? ` ${isOne ? 'is' : 'are'} new` : ''}` : `nothing${hasBase ? ' new' : ''} is wrong`}${known ? `, ${known} ${known === 1 ? 'was' : 'were'} there before` : ''}.`;
-  return { isFailure, says, numbers, flowcharts, unreadable, others };
+  return { isFailure, says, numbers, flowcharts, unreadable, others, variants: { all: variants.length, right } };
 }
 const byLevel = (a, b) => b.isNew - a.isNew || LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level) || (a.lines[0] || 0) - (b.lines[0] || 0);
-const KINDS = { unreadable: 'Not readable', missing: 'Missing line', unchecked: 'Not checked', weakened: 'Rule changed', approval: 'Approval', decision: 'Decision', kind: 'Queue or store' };
+const KINDS = { unreadable: 'Not readable', missing: 'Missing line', unchecked: 'Not checked', weakened: 'Rule changed', approval: 'Approval', decision: 'Decision', kind: 'Queue or store', variant: 'Broken variant' };
 const titleOf = (f) => [KINDS[f.kind], f.rule].filter(Boolean).join(', ');
-const extentOf = ({ flowcharts, unreadable, others }, files) => `${count(flowcharts, 'flowchart')} checked, in ${count(files, 'file')}.${unreadable ? ` ${count(unreadable, 'diagram')} couldn’t be read.` : ''}${others ? ` ${count(others, 'other diagram')} ${others === 1 ? 'isn’t' : 'aren’t'} checked, as only flowcharts can be.` : ''}`;
+const extentOf = ({ flowcharts, unreadable, others, variants }, files) => `${count(flowcharts, 'flowchart')} checked, in ${count(files, 'file')}.${unreadable ? ` ${count(unreadable, 'diagram')} couldn’t be read.` : ''}${others ? ` ${count(others, 'other diagram')} ${others === 1 ? 'isn’t' : 'aren’t'} checked, as only flowcharts can be.` : ''}${variants.all ? ` ${count(variants.all, 'broken variant')}, of which ${variants.right === variants.all ? (variants.all === 1 ? 'this one breaks' : 'all break') : `${variants.right} ${variants.right === 1 ? 'breaks' : 'break'}`} exactly what ${variants.all === 1 ? 'it says' : 'they say'}.` : ''}`;
 const rulesetName = () => (given.ruleset ? `${given.ruleset.name}${given.ruleset.version ? `, version ${given.ruleset.version}` : ''}` : '');
 
 function asText(all, result) {
@@ -332,9 +382,9 @@ function asMarkdown(all, result, options, isShort = false) {
 const asJson = (all, result, options) => `${JSON.stringify({
   format: 1, tool: 'MermaiDaC check', version: VERSION, result: result.isFailure ? 'fail' : 'pass', says: result.says, failOn: options['fail-on'],
   ruleset: given.ruleset && { name: given.ruleset.name, version: given.ruleset.version, file: slashes(options.ruleset) }, base: options.base ? slashes(options.base) : null,
-  counts: { flowcharts: result.flowcharts, unreadable: result.unreadable, others: result.others, errors: result.numbers.error, warnings: result.numbers.warning, notes: result.numbers.note },
+  counts: { flowcharts: result.flowcharts, unreadable: result.unreadable, others: result.others, variants: result.variants, errors: result.numbers.error, warnings: result.numbers.warning, notes: result.numbers.note },
   notes: all.notes,
-  diagrams: all.diagrams.map((d) => ({ file: d.file, id: d.id, heading: d.heading, line: d.line, type: d.type, state: d.state, isNew: d.isNew, findings: [...d.found].sort(byLevel), kinds: d.kinds }))
+  diagrams: all.diagrams.map((d) => ({ file: d.file, id: d.id, heading: d.heading, line: d.line, type: d.type, state: d.state, isNew: d.isNew, isVariant: !!d.isVariant, findings: [...d.found].sort(byLevel), kinds: d.kinds }))
 }, null, 2)}\n`;
 
 // As commands that GitHub Actions reads from the output. It shows ten of each kind for a step, so the summary has all.
@@ -346,13 +396,13 @@ function asCommands(all) {
 async function main() {
   let values, positionals;
   try {
-    ({ values, positionals } = parseArgs({ allowPositionals: true, options: { ruleset: { type: 'string' }, base: { type: 'string' }, decisions: { type: 'string' }, 'fail-on': { type: 'string', default: 'error' }, json: { type: 'string' }, markdown: { type: 'string' }, github: { type: 'boolean' }, help: { type: 'boolean' }, version: { type: 'boolean' }, licences: { type: 'boolean' } } }));
+    ({ values, positionals } = parseArgs({ allowPositionals: true, options: { ruleset: { type: 'string' }, base: { type: 'string' }, decisions: { type: 'string' }, broken: { type: 'string', multiple: true }, 'fail-on': { type: 'string', default: 'error' }, json: { type: 'string' }, markdown: { type: 'string' }, github: { type: 'boolean' }, help: { type: 'boolean' }, version: { type: 'boolean' }, licences: { type: 'boolean' } } }));
   } catch (err) { throw new Unusable(`${err.message}\nSee --help.`); }
   if (values.help) { process.stdout.write(HELP); return 0; }
   if (values.version) { process.stdout.write(`${VERSION}\n`); return 0; }
   if (values.licences) { process.stdout.write(parts.licences()); return 0; }
   if (!['error', 'warning', 'never'].includes(values['fail-on'])) throw new Unusable(`--fail-on is error, warning or never, and not ${values['fail-on']}.`);
-  if (!positionals.length) throw new Unusable('Name a file or a folder to check. See --help.');
+  if (!positionals.length && !values.broken) throw new Unusable('Name a file or a folder to check. See --help.');
 
   const mermaid = await parts.mermaid();
   given.prepare = async (text) => { const got = await mermaid.prepare(text); return { ...got, diagramType: got.diagramType || mermaid.detectType(text) }; };

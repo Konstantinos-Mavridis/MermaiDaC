@@ -500,6 +500,7 @@ It looks at `.mmd` and `.mermaid` files and at the `mermaid` blocks in Markdown,
 | `--ruleset rules.yml` | The rules for all flowcharts, in YAML or JSON |
 | `--base ../before` | Another checkout of the same folder, as it was before. Only what is new since then makes the check fail |
 | `--decisions docs/adr` | Architecture Decision Records, whose [assumptions](#decisions) are checked as well |
+| `--broken variants` | [Broken variants](#broken-variants), which have to break exactly the rules that they name |
 | `--fail-on warning` | Warnings make it fail too. With `never`, nothing does |
 | `--markdown report.md` | A report for a pull request: what is new, what was there before, and what was changed in each flowchart |
 | `--json findings.json` | The same for other programs, with what counts as a queue or a store in each flowchart, and why |
@@ -512,6 +513,16 @@ It looks at `.mmd` and `.mermaid` files and at the `mermaid` blocks in Markdown,
 - **What is a queue or a store** it [reads as the editor does](#what-is-a-queue-or-a-store). With a ruleset, it tells you what isn’t clear. With a version before, it warns when somebody has said since then that a queue or a store is something else, as that can get around a rule.
 - **Only flowcharts are checked.** Diagrams of other types are counted, so that you know about them.
 - It is about the drawings. Whether the system is built that way, they can’t tell.
+
+### Broken variants
+
+A rule that never breaks may be well kept, or it may look at nothing. A broken variant shows that it works, and what it is for: it is your design with one mistake in it, and a comment that says which rules that breaks.
+
+```
+%% breaks: ORD-01, ORD-07 because the order service sends the event itself
+```
+
+Keep them in a folder of their own and name it with `--broken`. Each has to break exactly the rules it names. One that breaks nothing proves nothing, and one that breaks more has a consequence that nobody has written down, so both are errors. The comment only counts for what `--broken` names: a diagram can’t take itself out of a rule.
 
 <details>
 <summary><strong>In a pull request, with GitHub Actions</strong></summary>
