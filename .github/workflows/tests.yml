@@ -1,0 +1,148 @@
+# Builds the page and runs the regression tests on every push to main and every pull request,
+# so a problem shows up before a release. The release workflow relies on this run for the commit
+# it releases, and calls this workflow itself when there is none.
+#
+# The branch "test" is for work that isn't finished: a push there runs the same, and nothing else.
+name: Tests
+
+on:
+  push:
+    branches: [main, test]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions: {}
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+# The jobs run at the same time, each on a computer of its own. A release waits 42 minutes for all of them.
+jobs:
+  # The suites are in one place only, so that none can be left out here.
+  suites:
+    name: List the suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      names: ${{ steps.list.outputs.names }}
+    steps:
+      # Pinned to a commit, so a moved tag can't change what runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: app/tests
+      - id: list
+        run: echo "names=$(jq -c 'keys_unsorted' app/tests/suites.json)" >> "$GITHUB_OUTPUT"
+
+  # Each suite twice: as it is, and as for somebody whose system asks for no animations.
+  test:
+    name: ${{ matrix.suite }}${{ matrix.motion == 'still' && ', without animations' || '' }}
+    needs: suites
+    strategy:
+      fail-fast: false   # each suite tells what it finds
+      matrix:
+        suite: ${{ fromJSON(needs.suites.outputs.names) }}
+        motion: ['', still]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the page
+        run: |
+          .\app\build-MermaiDaC.bat
+          exit $LASTEXITCODE
+
+      - name: Run the tests of this suite
+        env:
+          SUITE: ${{ matrix.suite }}
+          MOTION: ${{ matrix.motion }}
+        run: |
+          .\app\test-MermaiDaC.bat $env:SUITE $env:MOTION
+          exit $LASTEXITCODE
+
+  # The tests that are made for Firefox as well. Those with several tabs are in the job below.
+  firefox:
+    name: In Firefox
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the page
+        run: |
+          .\app\build-MermaiDaC.bat
+          exit $LASTEXITCODE
+
+      - name: Run the tests for Firefox
+        run: |
+          $failed = @()
+          foreach ($group in 'Questions:', 'Problems:', 'Files: a new one', 'Files: a copy never', 'Both:', 'Checkpoints:', 'Draft: a new diagram', 'Decisions:', 'Project:', 'Themes:') {
+            .\app\test-MermaiDaC.bat $group firefox
+            if ($LASTEXITCODE) { $failed += $group }
+          }
+          if ($failed) { "Not passed: $($failed -join ', ')"; exit 1 }
+
+  check:
+    name: Command line, no connection, and tabs in Firefox
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the page
+        run: |
+          .\app\build-MermaiDaC.bat
+          exit $LASTEXITCODE
+
+      - name: Check that it draws diagrams
+        run: |
+          .\app\check-MermaiDaC.bat
+          exit $LASTEXITCODE
+
+      - name: Test the command line
+        run: |
+          node --version
+          node app/tests/check-cli.test.mjs
+          exit $LASTEXITCODE
+
+      - name: Check that it needs no connection, in Edge and Firefox
+        run: |
+          .\app\check-offline.bat
+          exit $LASTEXITCODE
+
+      - name: Put the record in the summary of this run
+        if: always()
+        run: |
+          $evidence = 'app/dist/MermaiDaC-offline-evidence.md'
+          if (Test-Path $evidence) { Get-Content $evidence -Raw | Add-Content $env:GITHUB_STEP_SUMMARY }
+
+      - name: Check several tabs in Firefox as well
+        run: |
+          .\app\test-MermaiDaC.bat "Tabs:" firefox
+          exit $LASTEXITCODE

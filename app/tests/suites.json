@@ -1,0 +1,9 @@
+{
+  "Several tabs": ["Tabs"],
+  "Drafts and storage": ["Draft", "Recovery", "Storage", "Switching", "Concurrency"],
+  "Files and Markdown": ["Files", "Markdown", "Replacing", "Checkpoints", "Export"],
+  "Architecture": ["Review", "Rules", "Ruleset", "Compare", "Both", "Failing", "Numbers", "Refactor", "Alternatives", "Decisions", "Project"],
+  "Templates and patterns": ["Patterns", "Templates", "Questions", "Anti-patterns"],
+  "Editing on the canvas": ["Editing", "Navigation", "Exploring"],
+  "Drawing, problems and speed": ["Performance", "Worker", "Problems", "Names", "Warnings", "Errors", "Offline", "Themes", "Layouts", "Labels", "Example"]
+}

@@ -1,0 +1,37 @@
+{
+  "about": "Changes that make the layout engine ELK (elkjs, EPL-2.0 or GPL-3.0-or-later) faster, and nothing else: the drawings stay the same, byte for byte. build-MermaiDaC.bat applies them to the module inside Mermaid, and stops when a piece of code isn't there exactly once. After an update of Mermaid, look at each again, and compare drawings with and without.",
+  "module": "dist/chunks/layout-elk-adapter.mjs",
+  "add": "elk-known-order.js",
+  "changes": [
+    {
+      "why": "ModelOrderNodeComparator.compare: asks KnownOrder (elk-known-order.js) what is known already, instead of two hash sets per node",
+      "from": "function Ck(n,e,t){var i,r,c,o,f,h,l,a,d,w,p,v,k,y,A,C,O,D;if(Ic(n.b,e)){if(os(u(Hn(n.b,e),48),t))return 1}else Ue(n.b,e,new Yt);if(Ic(n.b,t)){if(os(u(Hn(n.b,t),48),e))return-1}else Ue(n.b,t,new Yt);if(Ic(n.g,e)){if(os(u(Hn(n.g,e),48),t))return-1}else Ue(n.g,e,new Yt);if(Ic(n.g,t)){if(os(u(Hn(n.b,t),48),e))return 1}else Ue(n.g,t,new Yt);",
+      "to": "function Ck(n,e,t){var i,r,c,o,f,h,l,a,d,w,p,v,k,y,A,C,O,D;if(i=(n.known||(n.known=new KnownOrder)).compare(e,t))return i;"
+    },
+    {
+      "why": "ModelOrderNodeComparator.updateBiggerAndSmallerAssociations: notes the answer there, with all that follows from it",
+      "from": "function Xu(n,e,t){var i,r,c,o,f,h,l,a;for(i=u(Hn(n.b,e),48),c=u(Hn(n.b,t),48),r=u(Hn(n.g,e),48),o=u(Hn(n.g,t),48),i.a.yc(t,i),o.a.yc(e,o),a=c.a.ec().Jc();a.Ob();)l=u(a.Pb(),9),i.a.yc(l,i),Qt(u(Hn(n.g,l),48),e),Gi(u(Hn(n.g,l),48),r);for(h=r.a.ec().Jc();h.Ob();)f=u(h.Pb(),9),o.a.yc(f,o),Qt(u(Hn(n.b,f),48),t),Gi(u(Hn(n.b,f),48),c)}",
+      "to": "function Xu(n,e,t){(n.known||(n.known=new KnownOrder)).note(e,t)}"
+    },
+    {
+      "why": "The insertion sort that uses it: forgets what is known at its end, as before",
+      "from": "n.c[i]=r}e.b=new ae,e.g=new ae}function QUn",
+      "to": "n.c[i]=r}e.known=null}function QUn"
+    },
+    {
+      "why": "Property.hashCode: works out the hash of the name once. A name never changes",
+      "from": "s.Hb=function(){return xl(this.b)};s.Ib=function(){return this.b};var Kot=g(oE,\"Property\",11)",
+      "to": "s.Hb=function(){return this.hashOfName===void 0?this.hashOfName=xl(this.b):this.hashOfName};s.Ib=function(){return this.b};var Kot=g(oE,\"Property\",11)"
+    },
+    {
+      "why": "InternalHashCodeMap, the entries for a hash: one empty list for all that are missing, instead of a new one each time. It is only read",
+      "from": "function lme(n,e){var t;return t=n.a.get(e),t??G(hi,Rn,1,0,5,1)}",
+      "to": "function lme(n,e){var t;return t=n.a.get(e),t??(lme.none??=Object.freeze([]))}"
+    },
+    {
+      "why": "BarycenterHeuristic.calculateBarycenter: looks up the state of a node once, instead of up to a dozen times",
+      "from": "function qX(n,e,t){var i,r,c,o,f,h,l,a,d;if(!n.c[e.c.p][e.p].e){for(n.c[e.c.p][e.p].e=!0,n.c[e.c.p][e.p].b=0,n.c[e.c.p][e.p].d=0,n.c[e.c.p][e.p].a=null,a=new M(e.j);a.a<a.c.c.length;)for(l=u(E(a),12),d=t?new V3(l):new Jp(l),h=d.Jc();h.Ob();)f=u(h.Pb(),12),o=f.i,o.c==e.c?o!=e&&(qX(n,o,t),n.c[e.c.p][e.p].b+=n.c[o.c.p][o.p].b,n.c[e.c.p][e.p].d+=n.c[o.c.p][o.p].d):(n.c[e.c.p][e.p].d+=n.g[f.p],++n.c[e.c.p][e.p].b);if(c=u(m(e,(K(),Dhn)),16),c)for(r=c.Jc();r.Ob();)i=u(r.Pb(),9),e.c==i.c&&(qX(n,i,t),n.c[e.c.p][e.p].b+=n.c[i.c.p][i.p].b,n.c[e.c.p][e.p].d+=n.c[i.c.p][i.p].d);n.c[e.c.p][e.p].b>0&&(n.c[e.c.p][e.p].d+=$u(n.i,24)*E7*.07000000029802322-.03500000014901161,n.c[e.c.p][e.p].a=n.c[e.c.p][e.p].d/n.c[e.c.p][e.p].b)}}",
+      "to": "function qX(n,e,t){var i,r,c,o,f,h,l,a,d,own=n.c[e.c.p][e.p],other;if(!own.e){for(own.e=!0,own.b=0,own.d=0,own.a=null,a=new M(e.j);a.a<a.c.c.length;)for(l=u(E(a),12),d=t?new V3(l):new Jp(l),h=d.Jc();h.Ob();)f=u(h.Pb(),12),o=f.i,o.c==e.c?o!=e&&(qX(n,o,t),other=n.c[o.c.p][o.p],own.b+=other.b,own.d+=other.d):(own.d+=n.g[f.p],++own.b);if(c=u(m(e,(K(),Dhn)),16),c)for(r=c.Jc();r.Ob();)i=u(r.Pb(),9),e.c==i.c&&(qX(n,i,t),other=n.c[i.c.p][i.p],own.b+=other.b,own.d+=other.d);own.b>0&&(own.d+=$u(n.i,24)*E7*.07000000029802322-.03500000014901161,own.a=own.d/own.b)}}"
+    }
+  ]
+}
