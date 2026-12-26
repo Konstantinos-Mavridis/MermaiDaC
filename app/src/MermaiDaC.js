@@ -8,9 +8,9 @@
   const { aboutComponent, aboutRoutes, ACCEPTED_AS, allIn, blocksIn, calledSo, change, changesOf, checkRules, checkRuleset, cyclesOf,
     DAY, DECIDED, DECISION_STATES, DECISIONS, decisionsIn, describeError, differencesOf, DIRECTION_WORDS, drawnBy,
     drawnVersion, ELSEWHERE, FINDINGS, findSwallowed, given, inProject, inWords, IS_DIRECTION, isAside, isFixedName, isGeneral, isIn, isLinked, isoDay, isOneSlip,
-    isoToday, isQueue, isStore, labelIn, leaving, leftOutOf, lineKinds, lineOf, linesOf, linkPairs, linkWords,
-    measuresOf, mermaidBlocks, namesIn, notChecked, openCases, POINTERS, projectOf, reachOf, readCheck, readDecision, readMarks,
-    readRuleset, reportOf, reviewOf, routesFrom, SEVERAL, standardsIn, standsFor, STORES, syntaxNodes, TABLE_HEAD,
+    isoToday, isQueue, isStore, KIND_WORDS, labelIn, leaving, leftOutOf, lineKinds, lineOf, linesOf, linkPairs, linkWords,
+    measuresOf, mermaidBlocks, namesIn, notChecked, openCases, ORIGINS, POINTERS, projectOf, reachOf, readCheck, readConfirmed, readDecision, readingsIn, readMarks,
+    readRuleset, reportOf, reviewOf, routesFrom, SEVERAL, standardsIn, standsFor, syntaxNodes, TABLE_HEAD,
     textsOf, titleOf, twinsOf, unitsIn, unlikeIn, versionOf, versionWithout, wayOfEdge, wayWith, whereIs, wordOf, wordsOf } = ArchitectureChecks;
 
   /* ============================================================
@@ -5953,7 +5953,7 @@ architecture:
       const { rule, state: is, covered, cases, why } = r;
       const open = openCases(r);
       const isOpen = openStandard === rule.id;
-      const [chip, tone] = is === 'broken' ? (rule.severity === 'error' ? ['Error', 'broken'] : ['Warning', 'likely']) : { unread: [cases.length ? 'Not certain' : 'Not checked', 'likely'], approved: isPartial ? ['Not certain', 'likely'] : ['Approved', 'waiting'], kept: isPartial ? ['Not certain', 'likely'] : ['Kept', 'added'], idle: ['No case', 'changed'] }[is];
+      const [chip, tone] = is === 'broken' ? (rule.severity === 'error' ? ['Error', 'broken'] : ['Warning', 'likely']) : { unread: [cases.length || r.isDoubted ? 'Not certain' : 'Not checked', 'likely'], approved: isPartial ? ['Not certain', 'likely'] : ['Approved', 'waiting'], kept: isPartial ? ['Not certain', 'likely'] : ['Kept', 'added'], idle: ['No case', 'changed'] }[is];
       const short = is === 'broken' ? `${r.isAll === false ? 'At least ' : ''}${open.length} case${open.length === 1 ? '' : 's'}${cases.length > open.length ? `, and ${cases.length - open.length} approved` : ''}` : is === 'approved' ? `${cases.length} approved` : is === 'kept' ? `Looked at ${some(covered)}` : is === 'idle' ? `Nothing to check: ${why}` : why;
       const one = (c, k) => `<div class="rs-case"><p>${esc(c.text)}</p>`
         + (c.approval ? `<p><b>Approved</b> by ${esc(c.approval.owner)} until ${c.approval.until}: ${esc(c.approval.because)} (line ${c.approval.line}).</p>` : c.over ? `<p><b>Its approval ran out</b> on ${c.over.until}. It was by ${esc(c.over.owner)}: ${esc(c.over.because)} (line ${c.over.line}).</p>` : '')
@@ -5986,7 +5986,7 @@ architecture:
     else if (act === 'standard') {
       const { rule } = standardAt(b);
       openStandard = openStandard === rule.id ? '' : rule.id;
-      openFinding = openMeasure = '';
+      openFinding = openMeasure = openKind = '';
       fillReview();
       const r = openStandard && ruled && ruled.results.find((one) => one.rule.id === openStandard);
       if (r) showArea(drawnFor(standardMarks(r)), false, true);
@@ -7427,6 +7427,47 @@ A message broker, as it decouples payment processing from orders.
     }).join('') + (isPartial ? '<li class="rv-note">A line is missing from the diagram, so the numbers can be too low.</li>' : '') + '<li class="rv-note">What is too much depends on what it is for, so nothing here is good or bad.</li>' + button;
   }
 
+  /* ---------- What is a queue or a store ---------- */
+  // What each element counts as, and what that rests on. Where it isn't clear, that is asked here. The answer goes
+  // into the diagram as a comment, so that everyone who opens it, and the command line, goes by the same.
+  let isShowingKinds = false;
+  let openKind = '';
+  function kindsPart() {
+    let all;
+    try { all = readingsIn(versionShown()); } catch (err) { console.error(err); return ['', '']; }
+    const name = namesIn(versionShown().elements);
+    const row = (r) => {
+      const key = drawnBy(r.element), isOpen = key === openKind, isAsked = r.could.length > 0, id = `kind-${all.indexOf(r)}`;
+      const lines = r.element.confirmed.map((c) => c.line);
+      const others = ['queue', 'store', ''].filter((is) => isAsked || is !== r.is || r.from !== 'confirmed');
+      return `<li class="rv-item" data-row="kind ${esc(key)}"><button type="button" class="rv-row" data-act="kind" aria-expanded="${isOpen}" aria-controls="${id}">`
+        + `<span class="rv-basis"${isAsked ? ' data-basis="Question"' : ['name', 'arrows', 'shape'].includes(r.from) ? ' data-basis="Reading"' : ''}>${isAsked ? 'Question' : ORIGINS[r.from]}</span><span class="rv-text"><b>${esc(isAsked ? `Is ${name(r.element)} ${KIND_WORDS[r.could.includes('queue') ? 'queue' : r.could[0] || r.is]}?` : name(r.element))}</b><small>${esc(isAsked ? 'It isn’t clear from the diagram' : `${KIND_WORDS[r.is][0].toUpperCase()}${KIND_WORDS[r.is].slice(1)}`)}</small></span></button>`
+        + `<div class="rv-more" id="${id}"${isOpen ? '' : ' hidden'}>${!isOpen ? '' : `<p>${esc(`${r.how[0].toUpperCase()}${r.how.slice(1)}.`)}</p>`
+        + (isAsked ? `<p>Until you say what it is, it counts as ${KIND_WORDS[r.is]}, and no rule that hangs on it counts as kept. Your answer goes into the diagram, as a comment.</p>` : '')
+        + (lines.length ? `<div class="cp-acts">${r.element.confirmed.map((c, i) => `<button type="button" class="btn btn-soft" data-act="unconfirm" data-at="${i}">Take line ${c.line} out</button>`).join('')}</div>`
+          : `<p><b>${isAsked ? 'What is it?' : r.isSaid ? 'It is said in the diagram or the ruleset. Is it something else?' : 'Say it for certain:'}</b></p><div class="cp-acts">${others.map((is) => `<button type="button" class="btn btn-soft" data-act="confirm" data-is="${is}">${is ? `It is ${KIND_WORDS[is]}` : 'Neither'}</button>`).join('')}</div>`)}</div></li>`;
+    };
+    const asked = all.filter((r) => r.could.length), known = all.filter((r) => !r.could.length);
+    const wrong = readConfirmed(shown.src, versionShown().elements).filter((c) => c.why).map((c) => `<li class="rv-note">Line ${c.line} confirms nothing: ${esc(c.why)}${c.why.endsWith('?') ? '' : '.'}</li>`).join('');
+    const some = (is) => known.filter((r) => r.is === is).length, count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
+    const button = !known.length ? '' : `<li class="rv-show"><button type="button" class="rv-pattern" data-act="kinds" aria-expanded="${isShowingKinds}">${isShowingKinds ? 'Hide what counts as a queue or a store' : `Show what counts as a queue or a store (${[count(some('queue'), 'queue'), count(some('store'), 'store')].join(', ')})`}</button></li>`;
+    return [(asked.length || wrong ? '<li class="rv-part">Not clear</li>' : '') + asked.map(row).join('') + wrong, isShowingKinds && known.length ? `<li class="rv-part">What is a queue or a store</li>${known.map(row).join('')}<li class="rv-note">The rules, the review, the numbers, the failures and the project all go by this.</li>${button}` : button];
+  }
+  function kindAct(b) {
+    const { act } = b.dataset;
+    if (act === 'kinds') { isShowingKinds = !isShowingKinds; fillReview(); return; }
+    const key = b.closest('[data-row]').dataset.row.slice(5), element = versionShown().elements.find((e) => drawnBy(e) === key);
+    if (!element) return;
+    if (act === 'confirm') addComment(`confirmed: ${inQuotes(calledSo(element))} is ${b.dataset.is ? KIND_WORDS[b.dataset.is] : 'neither'}`, 'Kept in the diagram, as a comment');
+    else if (act === 'unconfirm') dropComment(element.confirmed[Number(b.dataset.at)].start);
+    else {
+      openKind = openKind === key ? '' : key;
+      openFinding = openStandard = openMeasure = '';
+      fillReview();
+      if (openKind) showArea(drawnFor({ elements: [element], links: [] }), false, true);
+    }
+  }
+
   /* ---------- The panel ---------- */
   const reviewEl = $('review');
   const reviewList = $('review-list');
@@ -7502,13 +7543,15 @@ A message broker, as it decouples payment processing from orders.
         + '</div></li>';
     };
     const [standardsPart, offer] = rulesetPart();
+    const [kindsAsked, kindsKnown] = none ? ['', ''] : kindsPart();
     const look = standardsPart + (none ? `<li class="rv-note">${none}</li>` : (open.length ? open.map(row).join('') : `<li class="rv-note">${!circles.isAll ? 'Nothing else was found.' : accepted.length ? 'Nothing else stands out.' : 'Nothing stands out.'} It looked for circular dependencies, shared stores, chatty calls and signs of a distributed monolith.</li>`)
       + (known.length ? `<li class="rv-part">Good to know</li>${known.map(row).join('')}` : '')
-      + (accepted.length ? `<li class="rv-part">Accepted</li>${accepted.map(row).join('')}` : '') + notes.map((n) => `<li class="rv-note">${n}</li>`).join('') + measuresPart())
+      + (accepted.length ? `<li class="rv-part">Accepted</li>${accepted.map(row).join('')}` : '') + notes.map((n) => `<li class="rv-note">${n}</li>`).join('') + kindsAsked + kindsKnown + measuresPart())
       + '<li class="rv-note">This is about the diagram. What it leaves out may well be there.</li>' + offer;
     if (look !== reviewLook) { reviewLook = look; refill(reviewList, look, reviewEl); }
     const standard = openStandard && ruled.results.find((r) => r.rule.id === openStandard);
-    markFinding(standard ? standardMarks(standard) : openMeasure ? measuresOf(versionShown()).find((m) => m.id === openMeasure).mark : findings.find((f) => f.key === openFinding) || null);
+    const kind = openKind && !none && versionShown().elements.find((e) => drawnBy(e) === openKind);
+    markFinding(kind ? { elements: [kind], links: [] } : standard ? standardMarks(standard) : openMeasure ? measuresOf(versionShown()).find((m) => m.id === openMeasure).mark : findings.find((f) => f.key === openFinding) || null);
   }
 
   // Accepting is an edit like any other: a comment at the end of the diagram, which one undo takes back.
@@ -7537,11 +7580,12 @@ A message broker, as it decouples payment processing from orders.
     if (b && b.dataset.act === 'measures') { isMeasuring = !isMeasuring; fillReview(); return; }
     if (b && b.dataset.act === 'measure') {
       openMeasure = openMeasure === b.dataset.measure ? '' : b.dataset.measure;
-      openFinding = openStandard = '';
+      openFinding = openStandard = openKind = '';
       fillReview();
       if (openMeasure) showArea(drawnFor(measuresOf(versionShown()).find((m) => m.id === openMeasure).mark), false, true);
       return;
     }
+    if (b && /^(?:kinds?|confirm|unconfirm)$/.test(b.dataset.act || '')) { kindAct(b); return; }
     if (b && b.dataset.act) { rulesetAct(b); return; }
     if (!b || !reviewed) return;
     if (b.dataset.pattern) { openTemplates({ item: ITEMS.get('pattern/' + b.dataset.pattern) }); return; }
@@ -7551,7 +7595,7 @@ A message broker, as it decouples payment processing from orders.
     if (!b.dataset.finding) return;
     const finding = findingOf(b);
     openFinding = openFinding === finding.key ? '' : finding.key;
-    openStandard = openMeasure = '';
+    openStandard = openMeasure = openKind = '';
     fillReview();
     if (openFinding) showArea(drawnFor(finding), false, true);
   });
@@ -7564,13 +7608,17 @@ A message broker, as it decouples payment processing from orders.
   $('btn-review').addEventListener('click', toggleReview);
 
   /* ---------- Trying a change ---------- */
+  // The broker that is there already is used again, whichever way it says that it is one.
+  const isDead = (e) => /dead.?letter/i.test(`${e.name} ${e.label}`);
+  const isBroker = (e) => isQueue(e) && !isDead(e) && !e.isGroup && /broker|bus|kafka|rabbit/i.test(`${e.name} ${e.label}`);
   const canBeCalled = (e) => !(e.isGroup && /^subGraph\d+$/.test(e.name));   // Mermaid's own number is no name to write
   const ADVICE = {
     cycle: [{
       id: 'event', title: 'Let one of them announce it', gives: 'The one that announces doesn’t know who listens, so the circle is open.', costs: 'the answer comes later, and the whole flow can’t be read in one place any more.', ask: 'Which call becomes an event?',
       ways: ({ found }) => found.filter((l) => l.way === 'on' && canBeCalled(l.from) && canBeCalled(l.to)).map((l) => ({ value: l.key, label: linkWords(l), link: l })).reverse(),
       plan({ link }, { version }) {
-        const old = version.elements.find((e) => !e.isGroup && e !== link.from && e !== link.to && [e.name, e.label].some((name) => /^(?:events|event ?bus|message (?:bus|broker))$/i.test(name)));
+        const others = version.elements.filter((e) => !e.isGroup && e !== link.from && e !== link.to), brokers = others.filter(isBroker);
+        const old = others.find((e) => [e.name, e.label].some((name) => /^(?:events|event ?bus|message (?:bus|broker))$/i.test(name))) || (brokers.length === 1 ? brokers[0] : undefined);
         const bus = old ? old.name : nameFor('Event bus');
         const isThere = (from) => !!old && version.links.some((l) => l.from === from && l.to === old && l.way === 'on');
         const of = link.says ? `: ${link.says}` : '';
@@ -7677,13 +7725,12 @@ A message broker, as it decouples payment processing from orders.
     id: 'broker', title: 'Send it through a message broker',
     gives: ({ a, b }) => `${a} no longer waits for ${b}, and goes on when ${b} is down.`, costs: () => 'the answer comes later, and there is a broker to run.',
     options: ({ a, b }) => [['outbox', `Save it with an outbox, so that ${a} loses no message`], ['twice', `Let ${b} remember what it has had`], ['dead', 'Keep what can’t be delivered in a dead letter queue']],
-    ways: ({ link }) => ([link.from, link.to].some((e) => STORES.has(e.shape) || isQueue(e) || DECISIONS.has(e.shape)) ? [] : [{ value: '' }]),
+    ways: ({ link }) => ([link.from, link.to].some((e) => isStore(e) || isQueue(e) || DECISIONS.has(e.shape)) ? [] : [{ value: '' }]),
     plan(_, { version, link, a, b }, on) {
       const { from, to, says } = link;
       const [make, add] = [[], []];
       const creates = (label, kind, near = null, called = label) => { const name = nameFor(called, make.map((one) => one.name)); make.push({ name, label, near, ...(kind === 'queue' ? { data: 'h-cyl' } : { shape: kind === 'store' ? ['[(', ')]'] : ['(', ')'] }) }); return name; };
-      const isDead = (e) => /dead.?letter/i.test(`${e.name} ${e.label}`);
-      const there = version.elements.filter((e) => isQueue(e) && !isDead(e) && /broker|bus|kafka|rabbit/i.test(`${e.name} ${e.label}`));
+      const there = version.elements.filter(isBroker);
       const broker = there.length === 1 ? there[0].name : creates('Message broker', 'queue');
       const leads = (x, y) => version.links.some((l) => l.way === 'on' && l.from.name === x && l.to.name === y);
       const publishes = (name) => { if (!leads(name, broker) || says) add.push([name, arrowSaying(withWords('Publish', says)), broker]); };
@@ -7713,7 +7760,7 @@ A message broker, as it decouples payment processing from orders.
     id: 'breaker', title: 'Add a circuit breaker',
     gives: ({ a, b }) => `When ${b} keeps failing, ${a} stops calling it for a while and doesn’t hang with it.`, costs: () => 'while it is open, calls are turned away that might have worked.',
     options: () => [['fallback', 'With another answer while it is open']],
-    ways: ({ link }) => (STORES.has(link.from.shape) || isQueue(link.from) || isQueue(link.to) || DECISIONS.has(link.from.shape) || DECISIONS.has(link.to.shape) || /circuit.?breaker/i.test(link.says) ? [] : [{ value: '' }]),
+    ways: ({ link }) => (isStore(link.from) || isQueue(link.from) || isQueue(link.to) || DECISIONS.has(link.from.shape) || DECISIONS.has(link.to.shape) || /circuit.?breaker/i.test(link.says) ? [] : [{ value: '' }]),
     plan(_, { link, a }, on) {
       const label = `${a} fallback`, name = nameFor(label);
       return { gone: [], relabel: { link, says: link.says ? `${link.says}, circuit breaker` : 'Circuit breaker' }, make: on.has('fallback') ? [{ name, label, shape: ['(', ')'], near: link.from }] : [], add: on.has('fallback') ? [[link.from.name, '-.->|"While it is open"|', name]] : [] };
@@ -7724,7 +7771,7 @@ A message broker, as it decouples payment processing from orders.
     id: 'layer', title: 'Put an anti-corruption layer in between',
     gives: ({ a, b }) => `${a} and ${b} each keep their own words, and only the layer knows both.`, costs: () => 'it has to follow the changes of the other side, and a call takes one step more.',
     ask: 'Whose side is it on?',
-    ways: ({ link, a, b }) => ([link.from, link.to].some((e) => STORES.has(e.shape) || isQueue(e) || DECISIONS.has(e.shape)) ? []
+    ways: ({ link, a, b }) => ([link.from, link.to].some((e) => isStore(e) || isQueue(e) || DECISIONS.has(e.shape)) ? []
       : link.from.parent === link.to.parent ? [{ value: '', side: link.from }] : [{ value: 'from', label: a, side: link.from }, { value: 'to', label: b, side: link.to }]),
     plan({ side }, { link, arrow }) {
       const label = 'Anti-corruption layer', name = nameFor(label);
@@ -7736,7 +7783,7 @@ A message broker, as it decouples payment processing from orders.
     id: 'cache', title: 'Put a cache in front',
     gives: ({ b }) => `Answers come faster, ${b} gets fewer calls, and some answers are there even when it is down.`, costs: () => 'an answer can be out of date.',
     ask: 'Who asks for what isn’t in the cache?',
-    ways: ({ link, a }) => (STORES.has(link.from.shape) || isQueue(link.from) || isQueue(link.to) || DECISIONS.has(link.from.shape) || DECISIONS.has(link.to.shape) || /\b(?:writes?|saves?|stores?|persists?|inserts?|updates?|deletes?|publish(?:es)?|sends?)\b/i.test(link.says) ? []
+    ways: ({ link, a }) => (isStore(link.from) || isQueue(link.from) || isQueue(link.to) || DECISIONS.has(link.from.shape) || DECISIONS.has(link.to.shape) || /\b(?:writes?|saves?|stores?|persists?|inserts?|updates?|deletes?|publish(?:es)?|sends?)\b/i.test(link.says) ? []
       : [{ value: 'aside', label: `${a} (cache-aside)` }, { value: 'through', label: 'The cache (read-through)' }]),
     plan({ value }, { link, b }) {
       const label = `${b} cache`, name = nameFor(label);
@@ -8552,6 +8599,15 @@ A message broker, as it decouples payment processing from orders.
       + (s && s.state === 'affected' ? `<form><label>${esc(name(need.who))} goes on without ${esc(name(need.on))}, because<input type="text" maxlength="200" autocomplete="off" required></label><button type="submit" class="btn btn-soft">Mark</button></form>` : '')
       + '</div></li>';
   }
+  // What a failure goes through depends on what is a queue or a store, so what isn't said for certain is told.
+  function kindNotes(version) {
+    const all = readingsIn(version).filter(({ element: e }) => e.in.length + e.out.length), name = namesIn(version.elements);
+    const read = all.filter((r) => !r.could.length && ['name', 'arrows'].includes(r.from)), asked = all.filter((r) => r.could.length);
+    return [
+      read.length && `Going by what ${read.length === 1 ? 'it is' : 'they are'} called, ${inWords(read.map((r) => `${name(r.element)} is taken for ${KIND_WORDS[r.is]}`), 4)}.`,
+      asked.length && `It isn’t clear what ${inWords(asked.map((r) => name(r.element)), 4)} ${asked.length === 1 ? 'is' : 'are'}, and a failure doesn’t go through a queue as it does through a service. The review asks about it.`
+    ].filter(Boolean);
+  }
   const NOT_SIMULATED = 'This follows the arrows and reads each as a call, except at queues and stores. It doesn’t run your system: how likely a failure is, how long it takes, and what the code does about it, a drawing can’t tell.';
 
   /* ---------- The same failure in both versions ---------- */
@@ -8674,7 +8730,7 @@ A message broker, as it decouples payment processing from orders.
       hasOpen && 'Lines without an arrow aren’t followed, as they don’t say who depends on whom.',
       ...marks.filter((m) => m.why).map((m) => `Line ${m.line} isn’t used: ${m.why}.`),
       (shown.swallowed.length || shown.leftOut.length) && 'A line is missing from the diagram, so it could reach more.',
-      NOT_SIMULATED
+      ...kindNotes(version), NOT_SIMULATED
     ].filter(Boolean);
     return `<li class="rv-note rc-head">${failureHead(found)}</li>${wideChoice(found)}`
       + parts.map(([title, all]) => `<li class="rv-part">${title}</li>${all.map(row).join('')}`).join('')

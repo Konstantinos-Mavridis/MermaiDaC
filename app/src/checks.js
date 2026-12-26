@@ -135,7 +135,7 @@ const ArchitectureChecks = (() => {
   function architectureOf({ ast, model }, src, noDotted, without = null) {
     const elements = new Map();
     const element = (name) => {
-      if (!elements.has(name)) elements.set(name, { name, label: '', shape: '', isGroup: false, start: -1, tags: new Set(), props: new Map(), propAt: new Map(), parent: null, children: [], out: [], in: [] });
+      if (!elements.has(name)) elements.set(name, { name, label: '', shape: '', isGroup: false, start: -1, tags: new Set(), props: new Map(), propAt: new Map(), parent: null, children: [], out: [], in: [], told: { in: [], out: [] }, confirmed: [] });
       return elements.get(name);
     };
     const edges = (model && model.edges) || [];
@@ -166,15 +166,19 @@ const ArchitectureChecks = (() => {
     for (const e of edges) {
       const way = wayOfEdge(e) ?? 'on';
       const range = at.get(e.ast);
-      if (!way || way === 'open' || !range || (noDotted && e.stroke === 'dotted') || (without && without.has(e.ast))) continue;   // leads nowhere
+      if (!way || way === 'open' || !range) continue;   // leads nowhere
       const [from, to] = [element(e.start), element(e.end)];
       const link = { id: e.ast, start: range.start, end: range.end, says: String(e.text || '').trim() };
+      const isLeftOut = (noDotted && e.stroke === 'dotted') || (without && without.has(e.ast));
       for (const [a, b] of way === 'both' && from !== to ? [[from, to], [to, from]] : way === 'back' ? [[to, from]] : [[from, to]]) {
+        // What an element is doesn't change with the arrows that a check leaves out.
+        if (link.says) { a.told.out.push(link.says); b.told.in.push(link.says); }
+        if (isLeftOut) continue;
         a.out.push({ id: e.ast, to: b, way, link });
         b.in.push({ id: e.ast, to: a, way, link });
       }
     }
-    return [...elements.values()];
+    return withConfirmed(src, [...elements.values()]);
   }
   // The properties in A@{ type: service, idempotent: true }, by their names in small letters, and where they are.
   // A comma ends a value, but not the one in 5,000.
@@ -915,6 +919,8 @@ const ArchitectureChecks = (() => {
     const drawnKinds = { store: isStore, queue: isQueue, consumer: (e) => takes.has(e.name), publisher: (e) => gives.has(e.name), element: (e) => !e.isGroup, group: (e) => e.isGroup };
     const has = (e, kind, isLoose) => {
       const known = SAME_KIND[kind] || kind;
+      // When somebody has said what it is, neither its shape nor a word in its label counts.
+      if (known === 'store' || known === 'queue') { const r = readingOf(e); if (r.isSaid) return r.is === known; }
       if (Object.hasOwn(drawnKinds, known) && drawnKinds[known](e)) return true;
       const listed = new Set([kind, ...(kinds.get(kind) || [])]);
       const tags = [...e.tags, ...['type', 'kind'].map((key) => (e.props.get(key) || '').toLowerCase())].filter(Boolean);
@@ -1004,8 +1010,19 @@ const ArchitectureChecks = (() => {
       if (result.isAll === false) unsure.add(rule.id.toLowerCase());
       result.state = open.length ? 'broken' : result.isAll === false ? 'unread' : result.cases.length ? 'approved' : result.covered.length ? 'kept' : 'idle';
       if (result.state === 'unread') result.why = `${result.cases.length} ways round were found, and all are approved, but there are more than can be looked at`;
+      else if (result.state !== 'broken') Object.assign(result, hangsOn(rule, counting));
       return result;
     });
+    // A rule that would be broken if an element were what it could be as well isn't kept: that has to be said first.
+    function hangsOn(rule, counting) {
+      for (const e of version.elements) for (const is of readingOf(e).could) {
+        const { elements } = drawing(rule.noDotted);
+        const other = asIf(e, is, () => casesOf(rule, { elements, kinds: kindsIn(ruleset, elements, links) }, links.filter((l) => !rule.noDotted || l.stroke !== 'dotted'), version.src, (all) => counting.has(caseKey(rule.id, all))));
+        const open = other.cases.filter((c) => !counting.has(caseKey(rule.id, c.elements)));
+        if (open.length) return { state: 'unread', isDoubted: true, why: `it hangs on what ${wordOf(e)} is, and that isn’t clear: ${readingOf(e).how}. If it is ${KIND_WORDS[is]}, this is broken: ${textsOf(open, 1).replace(/[.\s]+$/, '')}. Say what it is, as in “%% confirmed: ${calledSo(e)} is ${KIND_WORDS[is]}”` };
+      }
+      return null;
+    }
     // Those that are of no kind the ruleset speaks of. Its rules for kinds don't look at them.
     const { elements, kinds } = drawing(false);
     const spoken = [...new Set([...ruleset.kinds.keys(), ...ruleset.rules.flatMap((r) => (r.terms || []).map((t) => t.kind)).filter(Boolean)])];
@@ -1339,6 +1356,118 @@ const ArchitectureChecks = (() => {
   };
   const TABLE_HEAD = /^\|\s*criterion\s*\|\s*better\s*\|\s*importance\s*\|/i;
 
+  /* ---------- What an element is ---------- */
+  // Whether an element is a queue or a store is told here and nowhere else. The rules, the review, the numbers, the
+  // failures, the refactorings, the decisions, the project and the command line all ask `isQueue` and `isStore`, so
+  // none of them can take it for something else than the others do. What it goes by, the most certain first:
+  //   'confirmed'  a comment: %% confirmed: Bus is a queue because it is our Kafka
+  //   'declared'   its class, its `type` or `kind`, or a ruleset that lists it
+  //   'shape'      a cylinder is a store, and one that lies is a queue
+  //   'name'       it is called one, as in “Message broker”, “Order queue” or “Orders DB”
+  //   'arrows'     it is called something that could be one, as “Bus”, and an arrow there says “publishes”
+  // A reading is { is, from, how, isSaid, could }: `is` is 'queue', 'store' or '', `how` says in words why, and
+  // `could` has what it could be as well. That is there when two things that weigh the same say something different,
+  // or when there is only a hint. Then it is a question for the architect, and no rule that hangs on it is kept.
+  const STORES = new Set(['cylinder', 'cyl', 'db', 'database', 'datastore', 'data-store', 'lin-cyl', 'lined-cylinder', 'disk', 'stored-data', 'bow-rect', 'bow-tie-rectangle']);
+  // What hands messages on is no store, though it is often drawn as one. It has a shape of its own, or a name
+  // that says so.
+  const QUEUES = new Set(['h-cyl', 'das', 'horizontal-cylinder']);
+  const QUEUE_WORDS = /\b(?:queue|broker|topic|(?:event|message|service) ?bus|kafka|rabbit ?mq)\b/i;
+  const KIND_WORDS = { queue: 'a queue', store: 'a store', '': 'neither a queue nor a store' };
+  const ORIGINS = { confirmed: 'Confirmed', declared: 'Declared', shape: 'Shape', name: 'Name', arrows: 'Arrows' };
+  // The words for a kind, as in a class, a type or a comment.
+  const QUEUE_KIND = /^(?:(?:(?:message|event|service) ?)?(?:queue|broker|bus)|topic|event stream|kafka|rabbit ?mq|pub ?sub)$/;
+  const STORE_KIND = /^(?:store|data ?store|data ?base|db|bucket)$/;
+  const OTHER_KIND = /^(?:(?:micro ?)?service|gateway|api|client|app|application|worker|function|job|component|consumer|publisher|producer|subscriber|user|person|actor)$/;
+  const kindOfWord = (word) => { const one = oneOfThem(word.replace(/[-_]+/g, ' ')); return QUEUE_KIND.test(one) ? 'queue' : STORE_KIND.test(one) ? 'store' : OTHER_KIND.test(one) ? '' : null; };
+  // What something is called tells it at the end of the name: an “Order queue” is one, and a “Queue worker” isn't.
+  // The A in A[Payment API] tells nothing, and neither does a second line, which says what it does.
+  const QUEUE_NAME = /(?:^|\s)(?:queues?|(?:message|event|service) ?(?:bus|broker|hub)s?|kafka(?: (?:cluster|topic))?|rabbit ?mq|active ?mq|sqs|pub ?sub)$/;
+  const STORE_NAME = /(?:^|\s)(?:data ?bases?|dbs?|data ?stores?|postgres|postgre ?sql|my ?sql|maria ?db|mongo ?db|sql server|dynamo ?db|cassandra)$/;
+  const PERHAPS_QUEUE = /(?:^|\s)(?:bus|brokers?|topics?|streams?)$/;
+  // A question, as in “Is it one database?”, is no name.
+  const nameWords = (e) => (/\?$/.test(titleOf(e)) ? '' : wordsOf(titleOf(e).replace(/\([^)]*\)/g, ' ')).replace(COPY_WORDS, ' ').replace(/\s+/g, ' ').trim());
+  // What is written on the arrows of a queue: messages are put into it, or come out of it.
+  const PUTS = /\b(?:publish(?:es|ed)?|enqueues?|emits?|produces?)\b/i;
+  const TAKES = /\b(?:deliver(?:s|ed)?|consum(?:es?|ed)|subscri(?:bes?|bed)|dequeues?|polls?)\b/i;
+
+  // What is worked out once goes by the ruleset as well, as that can say what an element is.
+  function keptFor() {
+    let of = null, kept = new WeakMap();
+    return () => { if (of !== given.ruleset) { of = given.ruleset; kept = new WeakMap(); } return kept; };
+  }
+  const readings = keptFor();
+  let assumed = null;
+  // Does something as if an element were something else, to see whether the result hangs on it.
+  function asIf(e, is, work) {
+    assumed = { key: drawnBy(e), is };
+    try { return work(); } finally { assumed = null; }
+  }
+  function readingOf(e) {
+    const known = readings();
+    if (!known.has(e)) known.set(e, readAs(e));
+    return assumed && assumed.key === drawnBy(e) ? { ...known.get(e), is: assumed.is } : known.get(e);
+  }
+  const isQueue = (e) => readingOf(e).is === 'queue';
+  const isStore = (e) => readingOf(e).is === 'store';
+
+  function readAs(e) {
+    const said = (list, from) => {
+      const [first] = list, others = [...new Set(list.map((one) => one.is))].filter((is) => is !== first.is);
+      return { is: first.is, from, how: inWords((others.length ? list : [first]).map((one) => one.how), 4), isSaid: true, could: others };
+    };
+    if (e.confirmed.length) return said(e.confirmed.map((c) => ({ is: c.is, how: `line ${c.line} says that it is ${KIND_WORDS[c.is]}` })), 'confirmed');
+    const declared = [];
+    for (const key of ['type', 'kind']) if (e.props.has(key)) { const is = kindOfWord(e.props.get(key)); if (is !== null) declared.push({ is, how: `its ${key} is “${e.props.get(key)}”` }); }
+    for (const tag of e.tags) { const is = kindOfWord(tag); if (is) declared.push({ is, how: `its class is “${tag}”` }); }   // a class such as “service” is mostly for the colours
+    const { ruleset } = given;
+    if (ruleset && !ruleset.problem) for (const [kind, names] of ruleset.kinds) {
+      const is = kindOfWord(kind);
+      if (is && [calledSo(e), wordOf(e), ...e.tags].some((name) => names.includes(name.toLowerCase()))) declared.push({ is, how: `the ruleset lists it as “${kind}”` });
+    }
+    if (declared.length) return said(declared, 'declared');
+
+    const nothing = { is: '', from: '', how: '', isSaid: false, could: [] };
+    const reads = (is, from, how, could = []) => ({ is, from, how, isSaid: false, could });
+    if (e.isGroup || e.children.length || NO_COMPONENT.has(e.shape)) return nothing;
+    const words = nameWords(e), called = `it is called “${titleOf(e)}”`;
+    const [puts, takes] = [e.told.in.find((says) => PUTS.test(says)), [...e.told.out, ...e.told.in].find((says) => TAKES.test(says))];
+    const arrow = puts || takes, speaks = arrow && `an arrow there says “${arrow}”`;
+    if (QUEUES.has(e.shape)) return STORE_NAME.test(words) ? reads('queue', 'shape', `it is drawn with Mermaid’s shape for a queue, but ${called}`, ['store']) : reads('queue', 'shape', 'it is drawn with Mermaid’s shape for a queue, a cylinder that lies');
+    if (STORES.has(e.shape)) {
+      if ([e.name.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' '), e.label].some((one) => QUEUE_WORDS.test(one))) return reads('queue', 'name', `it is called “${[e.label, e.name].find((one) => QUEUE_WORDS.test(one)) || e.name}”, though it is drawn as a cylinder`);
+      if (PERHAPS_QUEUE.test(words) && arrow) return reads('store', 'shape', `it is drawn as a cylinder, which mostly means a store, but ${called}, and ${speaks}`, ['queue']);
+      return reads('store', 'shape', 'it is drawn as a cylinder, which mostly means a store');
+    }
+    if (QUEUE_NAME.test(words)) return reads('queue', 'name', called);
+    if (STORE_NAME.test(words)) return reads('store', 'name', called);
+    if (PERHAPS_QUEUE.test(words)) return arrow ? reads('queue', 'arrows', `${called}, and ${speaks}`) : e.told.in.length + e.told.out.length + e.in.length + e.out.length ? reads('', '', `${called}, which could be a queue, and nothing else says so`, ['queue']) : nothing;
+    return puts && takes ? reads('', '', `arrows there say “${puts}” and “${takes}”, as at a queue, and nothing else says so`, ['queue']) : nothing;
+  }
+
+  // What an architect says an element is. It stands above all else, and one undo takes it back:
+  //   %% confirmed: Bus is a queue because it is our Kafka
+  //   %% confirmed: "Insurance broker" is neither
+  // Each is { line, start, targets, is, because, why }, where `why` says what is wrong with it. Then it says nothing.
+  function readConfirmed(src, elements) {
+    return [...src.matchAll(/^[ \t]*(%%[ \t]*confirmed:[ \t]*(.*?))[ \t]*$/gim)].map((m) => {
+      const start = m.index + m[0].indexOf('%%');
+      const [, words, because = ''] = /^((?:"[^"]*"|[^"])*?)(?:\s+because\s+(.+))?$/i.exec(m[2]) || [null, m[2]];
+      const [, names = '', kind = ''] = /^((?:"[^"]*"|[^"])+?)\s+(?:is|are)\s+(.+?)[.\s]*$/i.exec(words) || [];
+      const is = /^(?:neither|no|not)\b/i.test(kind) ? '' : kindOfWord(kind.replace(/^(?:an?|the)\s+/i, ''));
+      const meant = (names.match(/"[^"]*"|[^,"]+/g) || []).map((n) => n.trim().replace(/^"(.*)"$/, '$1')).filter(Boolean).map((n) => meantBy(n, elements));
+      const why = !kind ? 'write it as “Bus is a queue because …”' : is === null ? `“${kind}” isn’t known: it can be “a queue”, “a store” or “neither”` : meant.find((one) => typeof one === 'string') || '';
+      return { line: lineOf(src, start), start, targets: why ? [] : meant, is, because, why };
+    });
+  }
+  function withConfirmed(src, elements) {
+    if (/%%[ \t]*confirmed:/i.test(src)) for (const c of readConfirmed(src, elements)) for (const e of c.targets) e.confirmed.push(c);
+    return elements;
+  }
+  // All that counts as a queue or a store in a version, or could: { element, is, from, how, … }.
+  const readingsIn = ({ elements }) => elements.map((element) => ({ element, ...readingOf(element) })).filter((r) => r.is || r.isSaid || r.could.length);
+  const asKnown = (r) => `counts as ${KIND_WORDS[r.is]}${!r.how ? '' : r.could.length ? ` until somebody says what it is: ${r.how}` : `, as ${r.how}`}`;
+
   /* ---------- What stands out ---------- */
   // A pilot, for flowcharts, that looks only when it is asked to. Each finding says what it rests on: a fact
   // that the arrows show, or a reading of a shape. What a diagram leaves out isn't a finding: that something
@@ -1346,13 +1475,6 @@ const ArchitectureChecks = (() => {
   //   %% accepted: cycle Orders, Payments because they settle each order together
   //   %% accepted: shared DB by Orders, Payments because it is one team
   //   %% accepted: single point Gateway because it runs as three copies
-  const STORES = new Set(['cylinder', 'cyl', 'db', 'database', 'datastore', 'data-store', 'lin-cyl', 'lined-cylinder', 'disk', 'stored-data', 'bow-rect', 'bow-tie-rectangle']);
-  // What hands messages on is no store, though it is often drawn as one. It has a shape of its own, or a name
-  // that says so.
-  const QUEUES = new Set(['h-cyl', 'das', 'horizontal-cylinder']);
-  const QUEUE_WORDS = /\b(?:queue|broker|topic|(?:event|message|service) ?bus|kafka|rabbit ?mq)\b/i;
-  const isQueue = (e) => QUEUES.has(e.shape) || (STORES.has(e.shape) && [e.name.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' '), e.label].some((words) => QUEUE_WORDS.test(words)));
-  const isStore = (e) => STORES.has(e.shape) && !isQueue(e);
   const DECISIONS = new Set(['diamond', 'diam', 'decision', 'question']);
   const SEVERAL = new Set(['procs', 'processes', 'st-rect', 'stacked-rectangle']);   // Mermaid's shape for several of a kind
   // What is written on an arrow counts: a reply is no dependency, and who only reads a store doesn't share it.
@@ -1606,12 +1728,12 @@ const ArchitectureChecks = (() => {
     }
     for (const store of elements) {
       if (!isStore(store)) continue;
-      const all = store.in.filter(({ to }) => !STORES.has(to.shape) && to !== store);
+      const all = store.in.filter(({ to }) => !isStore(to) && !isQueue(to) && to !== store);
       const ways = all.filter(({ link }) => !READS.test(link.says));
       const users = [...new Set(ways.map(({ to }) => to))];
       if (users.length < 2) continue;
       const links = ways.map(({ link }) => place(link));
-      findings.push({ kind: 'shared', names: [calledSo(store)], by: users.map(calledSo), elements: [store, ...users], links, about: `${inWords(users.map(calledSo))} lead to ${calledSo(store)} (${linesOf(links)}).`, basis: `${calledSo(store)} is drawn as a cylinder, which mostly means a store. Whether it is one, and who writes to it, the diagram doesn’t say.${ways.length < all.length ? ' Those whose arrows say that they read aren’t counted.' : ''}` });
+      findings.push({ kind: 'shared', names: [calledSo(store)], by: users.map(calledSo), elements: [store, ...users], links, about: `${inWords(users.map(calledSo))} lead to ${calledSo(store)} (${linesOf(links)}).`, basis: `${readingOf(store).from === 'shape' ? `${calledSo(store)} is drawn as a cylinder, which mostly means a store. Whether it is one, and who writes to it, the diagram doesn’t say.` : `${calledSo(store)} ${asKnown(readingOf(store))}. Who writes to it, the diagram doesn’t say.`}${ways.length < all.length ? ' Those whose arrows say that they read aren’t counted.' : ''}` });
     }
     const points = singlePoints(elements);
     const others = points.slice(1).map(({ element }) => calledSo(element));
@@ -1774,7 +1896,7 @@ const ArchitectureChecks = (() => {
     const shared = findings.filter((f) => f.kind === 'shared');
     all.push(!stores.length ? unsaid('shared', 'Shared stores', 'No store is drawn', 'Stores are drawn as cylinders.') : covered('shared', 'Shared stores', shared.length, stores.length, {
       short: shared.length ? some(shared.map((f) => f.names[0])) : 'None is used by several',
-      how: `Stores that several others use, other than to read, as in the review. A store is what is drawn as a cylinder and isn’t named as a queue.${okay(shared)}`,
+      how: `Stores that several others use, other than to read, as in the review. What counts as a store is in the review, under “What is a queue or a store”.${okay(shared)}`,
       parts: shared.map((f) => ({ text: `${f.names[0]}: used by ${some(f.by, 8)}`, elements: f.elements.map(here), links: f.links }))
     }));
 
@@ -2027,9 +2149,17 @@ const ArchitectureChecks = (() => {
         const way = [from ? calledSo(from) : '', to ? calledSo(to) : ''];
         moves.set(way.join('\n'), [...(moves.get(way.join('\n')) || []), b]);
       }
-      if (a.shape !== b.shape) { unlikeWas.add(a); unlikeNow.add(b); }
+      const [readWas, readNow] = [a, b].map(readingOf), isOther = readWas.is !== readNow.is;
+      if (a.shape !== b.shape || isOther) { unlikeWas.add(a); unlikeNow.add(b); }
       const isRenamed = renamed.some((r) => r.now === b);
-      if (!a.isGroup && a.shape !== b.shape && !isRenamed) rows.changed.push({ key: `o${standsFor(b)}`, chip: 'Changed', tone: 'changed', title: wholeName(b), sub: 'Another shape', about: 'It is drawn as another shape. For the review, a cylinder is a store, and a diamond a decision.', lines: places([b]), parts: [drawnBy(b)], there: there({ line: a.line }) });
+      // The rules, the review and the failures go by what it counts as, so a change there is never without a word.
+      // Another shape has a row of its own, which says it.
+      const isByShape = a.shape !== b.shape && !a.isGroup && !isRenamed && [readWas, readNow].every((r) => !r.isSaid && ['shape', ''].includes(r.from));
+      if (isOther && !isByShape) {
+        const saidAt = readNow.from === 'confirmed' ? b.confirmed.map((c) => c.line) : [];
+        rows.changed.push({ key: `k${standsFor(b)}`, chip: 'Changed', tone: saidAt.length ? 'likely' : 'changed', title: wholeName(b), sub: readNow.is ? `Counts as ${KIND_WORDS[readNow.is]} now` : `No longer counts as ${KIND_WORDS[readWas.is]}`, about: `It ${asKnown(readNow)}. Before, it ${asKnown(readWas).replace(/^counts/, 'counted')}. The rules, the review and what a failure reaches go by that.`, lines: saidAt.length ? saidAt : places([b]), parts: [drawnBy(b)], there: there({ line: a.line }) });
+      }
+      if (!a.isGroup && a.shape !== b.shape && !isRenamed) rows.changed.push({ key: `o${standsFor(b)}`, chip: 'Changed', tone: 'changed', title: wholeName(b), sub: 'Another shape', about: 'It is drawn as another shape. For the review, a cylinder is a store, one that lies is a queue, and a diamond a decision.', lines: places([b]), parts: [drawnBy(b)], there: there({ line: a.line }) });
       // Its properties, apart from those that say how it is drawn.
       const own = [...new Set([...a.props.keys(), ...b.props.keys()])].filter((key) => !LOOK_PROPS.has(key) && a.props.get(key) !== b.props.get(key));
       if (own.length) {
@@ -2324,19 +2454,19 @@ const ArchitectureChecks = (() => {
   }
 
   // Who is affected when one element fails, for each of them: a map from the element to the others.
-  const fallsOf = new WeakMap();
+  const fallsOf = keptFor();
   function fallsIn(version) {
-    if (!fallsOf.has(version)) {
+    if (!fallsOf().has(version)) {
       const marks = readMarks(version), name = namesIn(version.elements);
-      fallsOf.set(version, new Map(version.elements.filter((e) => !e.children.length).map((e) => [e, reachOf(version, new Set([e]), new Set(), marks, name, true)])));
+      fallsOf().set(version, new Map(version.elements.filter((e) => !e.children.length).map((e) => [e, reachOf(version, new Set([e]), new Set(), marks, name, true)])));
     }
-    return fallsOf.get(version);
+    return fallsOf().get(version);
   }
 
   // Who needs whom in a version. It is asked for once for each element when their failures are compared.
-  const neededIn = new WeakMap();
+  const neededIn = keptFor();
   function needsIn(version) {
-    if (neededIn.has(version)) return neededIn.get(version);
+    if (neededIn().has(version)) return neededIn().get(version);
     const { elements, links } = version;
     const units = elements.filter((e) => !e.children.length);
     const within = new Map();
@@ -2360,8 +2490,8 @@ const ArchitectureChecks = (() => {
     // Those that need an answer, by what they need it from.
     const needing = new Map();
     needs.forEach((d, i) => { d.at = i; if (d.kind !== 'take') { if (!needing.has(d.on)) needing.set(d.on, []); needing.get(d.on).push(d); } });
-    neededIn.set(version, { units, needs, gives, own, isReply, membersOf, needing, firm: null });
-    return neededIn.get(version);
+    neededIn().set(version, { units, needs, gives, own, isReply, membersOf, needing, firm: null });
+    return neededIn().get(version);
   }
   // What is reached when the elements in `failed` fail and the links in `cut` lead nowhere. Gives a `state` for
   // each element that is: 'affected', 'waiting', 'limited' or 'idle', with the reason in words and its links.
@@ -2524,12 +2654,13 @@ const ArchitectureChecks = (() => {
     const elements = new Map(), links = [], sends = [];
     const nodes = syntaxNodes(parsed.ast).filter((n) => n.range).sort((a, b) => a.range.start - b.range.start || b.range.end - a.range.end);
     const add = (name, id, start, more = {}) => {
-      if (!elements.has(name)) elements.set(name, { id, name, label: '', shape: '', isGroup: false, start, line: lineOf(src, start), tags: new Set(), props: new Map(), propAt: new Map(), parent: null, children: [], out: [], in: [] });
+      if (!elements.has(name)) elements.set(name, { id, name, label: '', shape: '', isGroup: false, start, line: lineOf(src, start), tags: new Set(), props: new Map(), propAt: new Map(), parent: null, children: [], out: [], in: [], told: { in: [], out: [] }, confirmed: [] });
       return Object.assign(elements.get(name), more);
     };
     const within = (e, group) => { if (e && group && !e.parent && e !== group) { e.parent = group; group.children.push(e); } };
     const link = (list, n, from, to, way, says) => {
       const [a, b] = [from, to].map((name) => elements.get(name));
+      if (a && b && a !== b && says) for (const [x, y] of way === 'both' ? [[a, b], [b, a]] : [[a, b]]) { x.told.out.push(says); y.told.in.push(says); }
       if (a && b && a !== b) list.push({ id: n.id, key: n.id, from: a, to: b, way, stroke: 'normal', says: says || '', start: n.range.start, line: lineOf(src, n.range.start), text: src.slice(n.range.start, n.range.end) });
     };
     const value = (one) => (one && one.value) || '';
@@ -2571,7 +2702,7 @@ const ArchitectureChecks = (() => {
         if (way !== 'open') link(links, n, ...(way === 'back' ? [value(n.rhs.name), value(n.lhs.name)] : [value(n.lhs.name), value(n.rhs.name)]), way === 'both' ? 'both' : 'on', '');
       }
     }
-    return { src, parsed, elements: [...elements.values()], links, sends };
+    return { src, parsed, elements: withConfirmed(src, [...elements.values()]), links, sends };
   }
 
   // A diagram of a project. `about` says which one: { key, file, heading, at }, where `at` is how many lines of the
@@ -2722,6 +2853,10 @@ const ArchitectureChecks = (() => {
       const small = value.toLowerCase().replace(/\s+/g, ' ');
       said.get(name).set(small, [...(said.get(name).get(small) || []), { value, diagram, line: lineOf(diagram.version.src, element.propAt.get(name)) }]);
     }
+    // One that is a queue in one diagram and not in another: what is said about it there differs as well.
+    const kinds = new Map();
+    for (const { diagram, element } of places) if (!element.children.length) { const { is } = readingOf(element); kinds.set(is, [...(kinds.get(is) || []), { value: KIND_WORDS[is], diagram, line: element.line }]); }
+    if (kinds.size > 1) said.set('its kind', kinds);
     return [...said].filter(([, values]) => values.size > 1).map(([name, values]) => ({ name, values: [...values.values()].map((all) => ({ value: all[0].value, places: all })) }));
   }
 
@@ -2921,8 +3056,8 @@ const ArchitectureChecks = (() => {
   return { aboutComponent, aboutRoutes, ACCEPTED_AS, allIn, blocksIn, calledSo, change, changesOf, checkRules, checkRuleset, cyclesOf,
     DAY, DECIDED, DECISION_STATES, DECISIONS, decisionsIn, describeError, differencesOf, DIRECTION_WORDS, drawnBy, drawnVersion, ELSEWHERE, elsewhereRows,
     FINDINGS, findSwallowed, given, inProject, inWords, IS_DIRECTION, isGeneral, isAside, isFixedName, isIn, isLinked, isoDay, isOneSlip,
-    isoToday, isQueue, isStore, labelIn, leaving, leftOutOf, lineKinds, lineOf, linesOf, linkPairs, linkWords,
-    measuresOf, mermaidBlocks, namesIn, notChecked, openCases, POINTERS, projectOf, reachOf, readCheck, readDecision, readMarks,
-    readRuleset, reportOf, reviewOf, routesFrom, SEVERAL, standardsIn, standsFor, STORES, syntaxNodes, TABLE_HEAD,
+    isoToday, isQueue, isStore, KIND_WORDS, labelIn, leaving, leftOutOf, lineKinds, lineOf, linesOf, linkPairs, linkWords,
+    measuresOf, mermaidBlocks, namesIn, notChecked, openCases, ORIGINS, POINTERS, projectOf, reachOf, readCheck, readConfirmed, readDecision, readingOf, readingsIn, readMarks, asKnown,
+    readRuleset, reportOf, reviewOf, routesFrom, SEVERAL, standardsIn, standsFor, syntaxNodes, TABLE_HEAD,
     textsOf, titleOf, twinsOf, unitsIn, unlikeIn, versionOf, versionWithout, wayOfEdge, wayWith, whereIs, wordOf, wordsOf };
 })();

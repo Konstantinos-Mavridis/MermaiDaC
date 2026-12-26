@@ -8306,6 +8306,174 @@
     });
   });
 
+  /* ---------- What is a queue or a store ---------- */
+  const kindRows = () => [...$('review-list').querySelectorAll('[data-row^="kind "]')];
+  const kindText = (li) => `${li.querySelector('.rv-basis').textContent} | ${li.querySelector('b').textContent} | ${li.querySelector('small').textContent}`;
+  // Those that are asked about, and with `isAll` those that are known as well.
+  const kindsShown = (isAll = false) => { if (!isOpen('review')) $('btn-review').click(); const b = $('review-list').querySelector('[data-act="kinds"]'); if (b && (b.getAttribute('aria-expanded') === 'true') !== isAll) b.click(); return kindRows().map(kindText); };
+  const opensKind = (title) => { const own = () => kindRows().find((li) => li.querySelector('b').textContent.includes(title)); ok(own(), `no ${title} in ${show(kindRows().map(kindText))}`); if (own().querySelector('.rv-row').getAttribute('aria-expanded') !== 'true') own().querySelector('.rv-row').click(); return own(); };
+  const saysKind = (title, is) => rendered(() => opensKind(title).querySelector(`[data-act="confirm"][data-is="${is}"]`).click());
+  const BUS = (form, more = '') => chart(`${form}; Orders -->|publishes| Bus; Bus -->|delivers| Payments${more}`);
+  const TWO_RULES = 'architecture:\n  name: Test\n  rules:\n    - id: R1\n      check: every consumer must declare idempotent\n    - id: R2\n      check: every queue must declare durable\n';
+
+  test('Reading: a queue is one for all of the editor', { saved: {} }, async (check) => {
+    await ready();
+    await type(BUS('Bus'));
+    await takesRuleset(TWO_RULES);
+    // The rules, the numbers, the refactorings and what a failure reaches, for one way to draw it.
+    const seenAs = async (form, more) => {
+      await type(BUS(form, more));
+      if (!isOpen('review')) $('btn-review').click();
+      const rules = standards().map((one) => one.split(' | ')[0]), chain = valueOf('Longest chain of calls');
+      await fails('Payments');
+      const reach = reaches().map((one) => one.split(' | ')[0]);
+      $('failure-close').click();
+      await refactors('publishes');
+      const offered = isOpen('modal-advice') ? wayTitles() : [];
+      if (isOpen('modal-advice')) $('advice-cancel').click();
+      return { rules, chain, reach, isBrokerOffered: offered.includes(BROKER) };
+    };
+    const QUEUE = { rules: ['Error', 'Error'], chain: 'none', reach: ['Waiting'], isBrokerOffered: false };
+    for (const [what, form] of Object.entries({
+      'its class': 'Bus:::queue', 'its type': 'Bus@{ type: queue }', 'its kind': 'Bus@{ kind: Message-Broker }', 'its shape': 'Bus@{ shape: h-cyl }', 'its name, in a cylinder': 'Bus[(Kafka)]', 'its name, in a box': 'Bus[Message broker]',
+      'its name, as the editor itself draws it': 'Bus(["Event bus"])', 'its name and an arrow': 'Bus', 'a comment': 'Bus[Rail]; %% confirmed: Bus is a queue because it is our Kafka', 'a comment, against its shape': 'Bus[(Things)]; %% confirmed: Bus is a queue'
+    })) await check(`by ${what}`, async () => equal(await seenAs(form), QUEUE, 'what they say'));
+    await check('and something else is none for any of them', async () => {
+      for (const form of ['Bus[Hub]', 'Bus@{ shape: h-cyl, type: service }', 'Bus[Kafka]; %% confirmed: Bus is neither']) {
+        const { rules, reach } = await seenAs(form);
+        equal([rules.filter((one) => one === 'Error'), reach], [[], ['Affected', 'Affected']], form);
+      }
+    });
+    await check('by a list in the ruleset, and no longer without it', async () => {
+      await takesRuleset(TWO_RULES.replace('  rules:', '  kinds:\n    broker: [Rail]\n  rules:'));
+      equal(await seenAs('Bus[Rail]'), QUEUE, 'with it');
+      await takesRuleset(TWO_RULES);
+      equal((await seenAs('Bus[Rail]')).reach, ['Affected', 'Affected'], 'without it');
+    });
+  });
+
+  test('Reading: what each thing is called', { saved: {} }, async (check) => {
+    await ready();
+    const NAMES = {
+      queue: ['Order queue', 'Message broker', 'Kafka', 'Kafka cluster', 'RabbitMQ (prod)', 'Event Bus 2', 'Set-aside queue', 'Service bus<br/>hands on what comes in'], store: ['Orders DB', 'Order database', 'PostgreSQL', 'Data store', 'Standby database'],
+      '': ['Queue worker', 'Kafka consumer', 'Order service<br/>publishes to Kafka', 'Database per service', 'DB migration', 'App store', 'Round table', 'Bookstore', 'Bus stop', 'Is one database?']
+    };
+    await check('the end of a name tells it, and what is done with one doesn\u2019t', async () => {
+      const all = Object.values(NAMES).flat();
+      await type(`flowchart LR\n${all.map((name, i) => `  N${i}["${name}"] --> X`).join('\n')}`);
+      const first = (name) => name.split('<br/>')[0];
+      equal(kindsShown(true).sort(), [...NAMES.queue.map((n) => `Name | ${n.replace(/<br\/>/, ' ')} | A queue`), ...NAMES.store.map((n) => `Name | ${n} | A store`)].sort(), 'the list');
+      equal(first(all[0]), 'Order queue', 'the first one');
+    });
+    await check('a name inside the text of a shape tells nothing', async () => {
+      await type('flowchart LR\n  Queue[Waiting room] --> DB[Reception]\n  A{Is it in the queue} --> Queue');
+      equal(kindsShown(true), [], 'the list');
+    });
+    await check('the button counts them, and says how each is known', async () => {
+      await type('flowchart LR\n  A --> B:::queue\n  B --> C[(Data)]\n  A --> D[(More)]');
+      kindsShown(false);
+      equal($('review-list').querySelector('[data-act="kinds"]').textContent, 'Show what counts as a queue or a store (1 queue, 2 stores)', 'the button');
+      equal(kindsShown(true), ['Declared | B | A queue', 'Shape | Data | A store', 'Shape | More | A store'], 'the list');
+      equal(opensKind('B').querySelector('.rv-more p').textContent, 'Its class is \u201cqueue\u201d.', 'the reason');
+    });
+  });
+
+  test('Reading: what isn\u2019t clear is asked', { saved: {} }, async (check) => {
+    await ready();
+    const LYING = BUS('Bus[(Bus)]');
+    await type(LYING);
+    await takesRuleset(TWO_RULES);
+    await check('no rule that hangs on it is kept', () => {
+      equal(kindsShown(), ['Question | Is Bus a queue? | It isn\u2019t clear from the diagram'], 'the question');
+      equal([standards().map((one) => one.split(' | ')[0]), inBar()], [['Not certain', 'Not certain'], 'Test: 2 not checked'], 'the rules and the status bar');
+      equal(opensRule('R1').querySelector('.rv-more p').textContent, 'It hangs on what Bus is, and that isn\u2019t clear: it is drawn as a cylinder, which mostly means a store, but it is called \u201cBus\u201d, and an arrow there says \u201cpublishes\u201d. If it is a queue, this is broken: Payments doesn\u2019t declare \u201cidempotent\u201d. Say what it is, as in \u201c%% confirmed: Bus is a queue\u201d.', 'the reason');
+    });
+    await check('the answer goes into the diagram, and all go by it', async () => {
+      await saysKind('Bus', 'queue');
+      equal(source(), `${LYING}\n  %% confirmed: Bus is a queue`, 'the text');
+      equal([kindsShown(), standards().map((one) => one.split(' | ')[0])], [[], ['Error', 'Error']], 'the questions and the rules');
+      equal(kindsShown(true), ['Confirmed | Bus | A queue'], 'the list');
+    });
+    await check('it can be taken out again', async () => {
+      await rendered(() => opensKind('Bus').querySelector('[data-act="unconfirm"]').click());
+      equal([source(), kindsShown().length], [LYING, 1], 'the text and the questions');
+    });
+    await check('a store, or neither, is an answer as well', async () => {
+      await saysKind('Bus', 'store');
+      equal([source().split('\n').pop().trim(), standards().map((one) => one.split(' | ')[0])], ['%% confirmed: Bus is a store', ['No case', 'No case']], 'the comment and the rules');
+      await undo();
+      await saysKind('Bus', '');
+      equal([source().split('\n').pop().trim(), kindsShown(true)], ['%% confirmed: Bus is neither', ['Confirmed | Bus | Neither a queue nor a store']], 'the comment and the list');
+    });
+    await check('a rule that comes out the same either way isn\u2019t in doubt', async () => {
+      await type(`${LYING}\n  Payments@{ idempotent: true }\n  Bus@{ durable: true }`);
+      ok(!standards().some((one) => /Not certain|Error/.test(one)), show(standards()));
+    });
+    await check('a name alone is only a hint, and the failure panel says so', async () => {
+      await type('flowchart LR\n  A --> B[Insurance broker]\n  B --> C');
+      equal(kindsShown(), ['Question | Is Insurance broker a queue? | It isn\u2019t clear from the diagram'], 'the question');
+      await fails('C');
+      ok(reachNotes().some((one) => one.startsWith('It isn\u2019t clear what Insurance broker is, and a failure')), show(reachNotes()));
+    });
+    await check('two that say something different', async () => {
+      for (const [text, says] of [['Bus@{ type: queue }; Bus:::database', 'Its type is \u201cqueue\u201d and its class is \u201cdatabase\u201d.'], ['Bus[Rail]; %% confirmed: Bus is a queue; %% confirmed: Bus is a store', 'Line 3 says that it is a queue and line 4 says that it is a store.'], ['Bus@{ shape: h-cyl, label: "Orders DB" }', 'It is drawn with Mermaid\u2019s shape for a queue, but it is called \u201cOrders DB\u201d.']]) {
+        await type(BUS(text));
+        equal(kindsShown().length, 1, `the questions for ${text}`);
+        equal(kindRows().length && opensKind('Is ').querySelector('.rv-more p').textContent, says, text);
+      }
+    });
+    await check('a comment that says nothing is told, with the reason', async () => {
+      const said = async (comment) => { await type(BUS('Bus[Hub]', `; %% confirmed: ${comment}`)); kindsShown(); return standardNotes().filter((one) => one.includes('confirms')); };
+      equal(await said('Paymens is a queue'), ['Line 5 confirms nothing: there is no \u201cPaymens\u201d in the diagram; is \u201cPayments\u201d meant?'], 'a wrong name');
+      equal(await said('Bus is a thing'), ['Line 5 confirms nothing: \u201ca thing\u201d isn\u2019t known: it can be \u201ca queue\u201d, \u201ca store\u201d or \u201cneither\u201d.'], 'another kind');
+      equal(await said('Bus'), ['Line 5 confirms nothing: write it as \u201cBus is a queue because \u2026\u201d.'], 'no kind');
+    });
+    await check('several at once, and with names in quotes', async () => {
+      await type('flowchart LR\n  A["My rail"] --> B\n  C --> D\n  %% confirmed: "My rail", C are queues because they are');
+      equal(kindsShown(true), ['Confirmed | My rail | A queue', 'Confirmed | C | A queue'], 'the list');
+    });
+  });
+
+  test('Reading: random diagrams, one answer for the rules and the failures', { saved: {} }, async (check) => {
+    await ready();
+    await type(BUS('Bus'));
+    await takesRuleset(TWO_RULES);
+    const chance = (n) => Math.floor(Math.random() * n), pick = (list) => list[chance(list.length)];
+    await check('who takes from what the rules call a queue isn\u2019t passed on by a failure', async () => {
+      const seen = { queue: 0, other: 0 };
+      for (let round = 0; round < 40; round++) {
+        const form = pick(['Bus', 'Bus[Hub]', 'Bus[(Bus)]', 'Bus[Kafka]', 'Bus(["Night queue"])', 'Bus[[Rail]]', 'Bus@{ shape: h-cyl }']) + pick(['', '', '; Bus:::queue', '; Bus:::store', '; Bus:::service', '; Bus@{ type: broker }', '; Bus@{ type: service }', '; %% confirmed: Bus is a queue', '; %% confirmed: Bus is neither']);
+        const arrows = [pick(['publishes', 'sends', '']), pick(['delivers', 'calls', ''])].map((says) => (says ? `-->|${says}|` : '-->'));
+        const text = chart(`${form}; Orders ${arrows[0]} Bus; Bus ${arrows[1]} Payments`);
+        await type(text);
+        if (!isOpen('review')) $('btn-review').click();
+        const isInRules = standards()[0].startsWith('Error');
+        await fails('Payments');
+        const passes = reaches().some((one) => one.includes('| Orders |'));
+        $('failure-close').click();
+        if (isInRules) equal(passes, false, `the failure going through a queue in ${show(text)}`);
+        seen[isInRules ? 'queue' : 'other']++;
+      }
+      ok(seen.queue > 8 && seen.other > 5, `too few of a kind: ${JSON.stringify(seen)}`);
+      return JSON.stringify(seen);
+    });
+  });
+
+  test('Reading: in the comparison', onDisk, async (check) => {
+    await begin();
+    await check('that something counts as something else is told, however it was changed', async () => {
+      await compares(BUS('Bus:::queue'), BUS('Bus:::queue', '; %% confirmed: Bus is neither because we say so'));
+      ok(changeOf('No longer counts as a queue'), show(changeRows()));
+      ok(aboutRow('No longer counts as a queue').includes('It counts as neither a queue nor a store, as line 5 says that it is neither a queue nor a store. Before, it counted as a queue, as its class is \u201cqueue\u201d.'), aboutRow('No longer counts as a queue'));
+      await compares(BUS('Bus[Hub]'), BUS('Bus[Hub]; Bus:::queue'));
+      ok(changeOf('Counts as a queue now'), show(changeRows()));
+    });
+    await check('and not when it is only drawn in another way', async () => {
+      await compares(BUS('Bus:::queue'), BUS('Bus@{ shape: h-cyl }'));
+      equal(changeRows().filter((one) => /ounts as/.test(one)), [], 'the rows about it');
+    });
+  });
+
   /* ---------- Comparing two versions ---------- */
   // What the panel shows: the table, and each row as "chip | title | line below".
   // Without the last part, on what a failure reaches: `fallRows` has that.
@@ -10385,6 +10553,14 @@ Decouple **payment processing**, because:
       await opensProject();
       allComponents();
       ok(projectRows().includes('Differs | Payments: timeout | 3s and 5s'), show(projectRows()));
+    });
+  });
+
+  test('Project: a queue in one diagram, and none in another', withProject, async (check) => {
+    await beginShop({ 'one.mmd': 'flowchart LR\n  A[Orders] --> T[Tidings]\n', 'two.mmd': 'flowchart LR\n  T[Tidings]:::queue --> B[Shipping]\n' });
+    await takesProject();
+    await check('the diagrams don\u2019t agree, and both places are named', () => {
+      equal(aboutComponentOf('Tidings')['The diagrams don\u2019t agree'], ['its kind is neither a queue nor a store [one.mmd, line 2]', 'its kind is a queue [two.mmd, line 2]'], 'what differs');
     });
   });
 

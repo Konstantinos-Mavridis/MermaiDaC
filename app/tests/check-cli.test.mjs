@@ -157,6 +157,33 @@ test('the report: nothing in a name becomes Markdown or HTML, and what changed i
   assert.match(err, /Fails: 1 error is new\./);
 });
 
+test('a queue is one however it is written, and what isn’t clear is never kept', () => {
+  const RULESET = ['architecture:', '  rules:', '    - id: Q1', '      check: every consumer must declare idempotent'];
+  const bus = (form, ...more) => chart(form, 'Orders -->|publishes| Bus', 'Bus -->|delivers| Payments', ...more);
+  const forms = { 'class.mmd': 'Bus:::queue', 'type.mmd': 'Bus@{ type: broker }', 'shape.mmd': 'Bus@{ shape: h-cyl }', 'name.mmd': 'Bus[Kafka]', 'arrows.mmd': 'Bus' };
+  const own = folder({ 'now/rules.yml': RULESET, ...Object.fromEntries(Object.entries(forms).map(([file, form]) => [`now/${file}`, bus(form)])) });
+  const all = json(own, ['--ruleset', 'rules.yml', '.']);
+  assert.deepEqual([all.code, said(all)], [1, Object.keys(forms).map(() => 'error | ruleset | Q1 | 4')]);
+  assert.deepEqual(Object.fromEntries(all.diagrams.map((d) => [d.file, d.kinds.map((k) => `${k.name} ${k.is}, ${k.from}`)])), { 'arrows.mmd': ['Bus queue, arrows'], 'class.mmd': ['Bus queue, declared'], 'name.mmd': ['Bus queue, name'], 'shape.mmd': ['Bus queue, shape'], 'type.mmd': ['Bus queue, declared'] });
+
+  const other = folder({ 'now/rules.yml': RULESET, 'now/a.mmd': bus('Bus[(Bus)]'), 'before/b.mmd': bus('Bus:::queue', 'Payments@{ idempotent: true }'), 'now/b.mmd': bus('Bus:::queue', 'Payments', '%% confirmed: Bus is neither'), 'now/c.mmd': bus('Bus', 'Payments', '%% confirmed: Buss is a queue') });
+  const a = json(other, ['--ruleset', 'rules.yml', 'a.mmd']);
+  assert.deepEqual([a.code, said(a)], [0, ['warning | unchecked | Q1 | ', 'note | kind |  | 2']]);
+  assert.match(a.diagrams[0].findings[0].text, /^It isn’t certain whether it is kept: It hangs on what Bus is, and that isn’t clear: .*If it is a queue, this is broken: Payments doesn’t declare “idempotent”\. Say what it is, as in “%% confirmed: Bus is a queue”\.$/);
+  // To say that it is something else gets around the rule, so that is told.
+  const b = json(other, ['--ruleset', 'rules.yml', '--base', '../before', 'b.mmd']);
+  assert.deepEqual([b.code, said(b), b.diagrams[0].findings[0].text], [0, ['warning | kind |  | 6'], 'Bus counts as neither a queue nor a store, as line 6 says that it is neither a queue nor a store. Before, it counted as a queue. The rules for such kinds go by that.']);
+  assert.deepEqual(said(json(other, ['c.mmd'])), ['warning | kind |  | 6']);
+  // Without its class, the rule has nothing to look at any more. That is told as well, and where the arrows still
+  // speak of a queue, the rule isn't certain.
+  const rail = (form) => chart(form, 'Orders --> Bus', 'Bus --> Payments');
+  const plain = folder({ 'now/rules.yml': RULESET, 'before/d.mmd': rail('Bus[Rail]:::queue'), 'now/d.mmd': rail('Bus[Rail]'), 'before/e.mmd': bus('Bus[Rail]:::queue', 'Payments@{ idempotent: true }'), 'now/e.mmd': bus('Bus[Rail]') });
+  const [d, e] = ['d.mmd', 'e.mmd'].map((file) => json(plain, ['--ruleset', 'rules.yml', '--base', '../before', file]));
+  assert.deepEqual([d.code, said(d), d.diagrams[0].findings[0].text], [0, ['note | kind |  | 2'], 'Rail counts as neither a queue nor a store. Before, it counted as a queue. The rules for such kinds go by that.']);
+  assert.deepEqual([e.code, said(e)], [0, ['warning | unchecked | Q1 | ', 'note | kind |  | 2']]);
+  assert.match(e.diagrams[0].findings[1].text, /^Rail counts as neither a queue nor a store until somebody says what it is: arrows there say “publishes” and “delivers”, .* Before, it counted as a queue\./);
+});
+
 test('in GitHub Actions: marks at the lines, and the report in the summary', () => {
   const own = folder({ 'now/a,b.mmd': chart('%% rule: A must not reach B because 100% sure: yes', 'A --> B') });
   const summary = join(own, 'summary.md');

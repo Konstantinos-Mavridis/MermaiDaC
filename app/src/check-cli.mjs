@@ -108,7 +108,7 @@ function findingsIn(now, was) {
   for (const text of now.left) found.push(find('warning', 'missing', '', `Something is missing from the diagram, and isn’t checked. Mermaid says: ${sentence(text)}`, [], !hadLost.has(text)));
   const differences = wasRead ? checks.differencesOf(was.version, now.version, { isPartial: was.version.isPartial || now.version.isPartial }) : null;
   if (differences) found.push(...newRules(differences)); else found.push(...ownRules(now.rules, was));
-  found.push(...standards(now.version, differences, wasRead ? was.version : null), ...decisions(now.version, differences));
+  found.push(...standards(now.version, differences, wasRead ? was.version : null), ...decisions(now.version, differences), ...kinds(now.version, wasRead ? was.version : null));
   return Object.assign(found, { differences });
 }
 
@@ -150,6 +150,22 @@ function standards(version, differences, was) {
   return found;
 }
 const withoutLine = (text) => text.replace(/\bline \d+/i, 'line');
+
+// What counts as a queue or a store, where that isn't clear, or where somebody has said something else since. The
+// rules for kinds hang on it, so that is never without a word.
+function kinds(version, was) {
+  const found = [], before = was ? new Map(checks.readingsIn(was).map((r) => [checks.standsFor(r.element), r])) : null;
+  const wrongIn = (v) => checks.readConfirmed(v.src, v.elements).filter((c) => c.why), wasWrong = new Set(was ? wrongIn(was).map((c) => c.why) : []);
+  for (const c of wrongIn(version)) found.push(find('warning', 'kind', '', `Line ${c.line} confirms nothing: ${sentence(c.why)}`, [c.line], !wasWrong.has(c.why)));
+  for (const element of version.elements) {
+    const r = { element, ...checks.readingOf(element) };
+    const old = before && before.get(checks.standsFor(element)), name = checks.wordOf(element);
+    // To say that it is something else is a warning. That it is only drawn in another way is a note.
+    if (old && old.is && old.is !== r.is && (r.isSaid || given.ruleset)) found.push(find(r.isSaid ? 'warning' : 'note', 'kind', '', `${name} ${checks.asKnown(r)}. Before, it counted as ${checks.KIND_WORDS[old.is]}. The rules for such kinds go by that.`, element.confirmed.length ? element.confirmed.map((c) => c.line) : [element.line]));
+    else if (r.could.length && given.ruleset) found.push(find('note', 'kind', '', `It isn’t clear what ${name} is: ${r.how}. Until that is said, as in “%% confirmed: ${checks.calledSo(r.element)} is ${checks.KIND_WORDS[r.could[0]]}”, it counts as ${checks.KIND_WORDS[r.is]}.`, [r.element.line], !old || !old.could.length));
+  }
+  return found;
+}
 
 // Decisions whose assumptions don't hold any more.
 function decisions(version, differences) {
@@ -240,7 +256,7 @@ async function check(options, inputs) {
       if (!d.source.trim()) continue;
       const twin = pairs.get(d), now = await read(d), then = twin ? await read(twin) : null;
       const found = findingsIn(now, then);
-      diagrams.push({ file, label: labelOf(d), heading: d.heading, id: d.id, state: now.state, type: now.type, line: firstLine(d.source), isNew: !!base && !twin, isSame: !!twin && twin.source.trim() === d.source.trim(), found, differences: found.differences || null });
+      diagrams.push({ file, label: labelOf(d), heading: d.heading, id: d.id, state: now.state, type: now.type, line: firstLine(d.source), isNew: !!base && !twin, isSame: !!twin && twin.source.trim() === d.source.trim(), found, differences: found.differences || null, kinds: now.state === 'read' ? checks.readingsIn(now.version).map(({ element, is, from, how, could }) => ({ name: checks.calledSo(element), label: checks.wordOf(element), line: element.line, is: is || 'neither', from: from || 'unsaid', because: how, couldBe: could.map((one) => one || 'neither') })) : [] });
     }
   }
   for (const [name, path] of before) if (!names.has(name) && !taken.has(name)) gone.push(...diagramsIn(path).map((d) => ({ file: name, ...d })));
@@ -266,7 +282,7 @@ function resultOf({ diagrams, notes, hasBase }, failOn) {
   return { isFailure, says, numbers, flowcharts, unreadable, others };
 }
 const byLevel = (a, b) => b.isNew - a.isNew || LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level) || (a.lines[0] || 0) - (b.lines[0] || 0);
-const KINDS = { unreadable: 'Not readable', missing: 'Missing line', unchecked: 'Not checked', weakened: 'Rule changed', approval: 'Approval', decision: 'Decision' };
+const KINDS = { unreadable: 'Not readable', missing: 'Missing line', unchecked: 'Not checked', weakened: 'Rule changed', approval: 'Approval', decision: 'Decision', kind: 'Queue or store' };
 const titleOf = (f) => [KINDS[f.kind], f.rule].filter(Boolean).join(', ');
 const extentOf = ({ flowcharts, unreadable, others }, files) => `${count(flowcharts, 'flowchart')} checked, in ${count(files, 'file')}.${unreadable ? ` ${count(unreadable, 'diagram')} couldn’t be read.` : ''}${others ? ` ${count(others, 'other diagram')} ${others === 1 ? 'isn’t' : 'aren’t'} checked, as only flowcharts can be.` : ''}`;
 const rulesetName = () => (given.ruleset ? `${given.ruleset.name}${given.ruleset.version ? `, version ${given.ruleset.version}` : ''}` : '');
@@ -316,7 +332,7 @@ const asJson = (all, result, options) => `${JSON.stringify({
   ruleset: given.ruleset && { name: given.ruleset.name, version: given.ruleset.version, file: slashes(options.ruleset) }, base: options.base ? slashes(options.base) : null,
   counts: { flowcharts: result.flowcharts, unreadable: result.unreadable, others: result.others, errors: result.numbers.error, warnings: result.numbers.warning, notes: result.numbers.note },
   notes: all.notes,
-  diagrams: all.diagrams.map((d) => ({ file: d.file, id: d.id, heading: d.heading, line: d.line, type: d.type, state: d.state, isNew: d.isNew, findings: [...d.found].sort(byLevel) }))
+  diagrams: all.diagrams.map((d) => ({ file: d.file, id: d.id, heading: d.heading, line: d.line, type: d.type, state: d.state, isNew: d.isNew, findings: [...d.found].sort(byLevel), kinds: d.kinds }))
 }, null, 2)}\n`;
 
 // As commands that GitHub Actions reads from the output. It shows ten of each kind for a step, so the summary has all.

@@ -184,7 +184,7 @@ The rules are about the diagram. Whether the system is built that way, they can�
 | Finding | Rests on |
 | --- | --- |
 | Circular dependency | The arrows lead back to where they start. Arrows labelled as replies aren’t followed, and a loop through a decision is one of a process. Where many share their elements, it lists the shortest ones and says how many more there are. |
-| Shared store | Several elements lead to one that is drawn as a cylinder. Those whose arrows say that they read aren’t counted. A broker, queue, topic or bus is no store, going by its name or by Mermaid’s own shape for it. |
+| Shared store | Several elements lead to one [store](#what-is-a-queue-or-a-store). Those whose arrows say that they read aren’t counted, and neither are queues. |
 | Distributed monolith | Three signs together, for at least three services: they call each other in a circle or one failure affects most of the others, they share a store, and nothing between them is asynchronous. A gateway isn’t counted as one, and parts of one program, going by the name of their group, aren’t either. |
 | Chatty calls | Three or more solid arrows lead from one to the same other one, or the words on an arrow say “for each item”. One arrow can stand for many calls, so what isn’t drawn isn’t found. |
 | Single point, under “Good to know” | Without it, several others can’t be reached from where the arrows begin. One that is drawn as a stack (`shape: procs`) runs as several copies, so it isn’t listed. |
@@ -209,6 +209,20 @@ Or accept a finding with your reason, and it goes into the diagram as a comment,
 ```
 
 When one more element uses that store, it is a new finding. A cycle that you accept doesn’t hide another one either, even when both share elements. What a diagram leaves out isn’t a finding: that something isn’t drawn doesn’t mean that it isn’t there.
+
+### What is a queue or a store
+
+A failure doesn’t go back through a queue, and a shared store isn’t a shared service. So the rules, the review, the numbers, the failures, the refactorings, the decisions, the project and the [command line](#command-line) all go by one reading of each element. **Show what counts as a queue or a store**, in the review, lists them with what the reading rests on. The first of these that says something counts:
+
+| It rests on | For example |
+| --- | --- |
+| Confirmed: a comment | `%% confirmed: Bus is a queue because it is our Kafka`. It can also be `a store` or `neither`. |
+| Declared: its class or type, or a list in the [ruleset](#rulesets) | `Bus:::queue`, `Bus@{ type: broker }`, or `queue: [Bus]` under `kinds` |
+| Shape | A cylinder is a store, and one that lies (`shape: h-cyl`) is a queue |
+| Name | “Order queue”, “Message broker”, “Kafka” or “Orders DB”. Only the end of a name tells it, so a “Queue worker” is none. In a cylinder, any of these words for a queue is enough. |
+| Arrows | “Bus”, “Broker”, “Topic” or “Stream”, with an arrow there that says “publishes”, “delivers”, “subscribes to” or the like |
+
+**When it isn’t clear, the review asks you:** when two of the same weight disagree, such as a class and a type, when a cylinder is called “Bus” and an arrow publishes to it, or when there is only a hint. Your answer goes into the diagram as a comment, so that everyone who opens it, and the command line, goes by the same. Until then, a rule that would be broken by the other answer is “not certain”, and never kept.
 
 ## In numbers
 
@@ -270,7 +284,7 @@ A description alone can’t be checked, so each rule has a `check`:
 | `links between regions need approval` | Each line from one to another |
 | `no cycles` | Each way back to the start, with one case for the elements it goes through |
 
-**Kinds.** An element is of a kind when it has it as its class (`Partner:::external`, or `class EU region` for a group) or its type (`Partner@{ type: external }`), or when the ruleset lists its name. Stores, queues, consumers and publishers are known from the drawing. A word in a label, such as “Order service”, can add to what is looked at, but never says that something is allowed.
+**Kinds.** An element is of a kind when it has it as its class (`Partner:::external`, or `class EU region` for a group) or its type (`Partner@{ type: external }`), or when the ruleset lists its name. Stores and queues are also known [from the drawing](#what-is-a-queue-or-a-store), and with them the consumers and publishers. A word in a label, such as “Order service”, can add to what is looked at, but never says that something is allowed.
 
 **Nothing to check isn’t a pass.** Each rule says what it looked at. One that found nothing of its kind says so, one that can’t be checked is never said to be kept, and elements of no known kind are listed.
 
@@ -316,7 +330,7 @@ The canvas and a list show what that can reach, each with its reason and its lin
 | Limited | Those that go on: with a fallback, a cache, a second one of the same kind, or old answers |
 | Idle | What works, but isn’t reached any more |
 
-- An arrow is read as a call, except at queues and stores: a failure doesn’t go back through a queue. Arrows labelled as replies and lines without an arrow aren’t followed.
+- An arrow is read as a call, except at [queues and stores](#what-is-a-queue-or-a-store): a failure doesn’t go back through a queue. Arrows labelled as replies and lines without an arrow aren’t followed.
 - A second one of the same kind is told by its name, such as “Gateway 2” or “Region B”. That is a reading, and the list says so.
 - A call that isn’t essential can be marked with your reason, and stops the failure from then on:
 
@@ -406,6 +420,7 @@ The example compares three ways to run work in the background. Its ratings are a
 - **[In numbers](#in-numbers):** which of the twelve changed, and by how much.
 - **What stands out** in the [review](#review) now and didn’t before, and exceptions that were added.
 - **Added, removed and changed** elements, groups and links, such as a link that was turned around or an element that moved to another group. The order of the lines and the styles make no difference.
+- **What counts as something else,** such as a queue that is none any more, with the reason: the rules and the review go by it.
 - **Likely renamed.** An element with a new name but the same label, or the same links, is taken for the same one. That is only likely, so you can say that they are two.
 
 - **What a failure reaches.** The elements whose failure affects others than before, such as a gateway that everything depends on now.
@@ -481,13 +496,14 @@ It looks at `.mmd` and `.mermaid` files and at the `mermaid` blocks in Markdown,
 | `--decisions docs/adr` | Architecture Decision Records, whose [assumptions](#decisions) are checked as well |
 | `--fail-on warning` | Warnings make it fail too. With `never`, nothing does |
 | `--markdown report.md` | A report for a pull request: what is new, what was there before, and what was changed in each flowchart |
-| `--json findings.json` | The same for other programs |
+| `--json findings.json` | The same for other programs, with what counts as a queue or a store in each flowchart, and why |
 | `--github` | In GitHub Actions: marks the lines in the pull request, and puts the report into the summary of the job |
 
 **It ends with** 0 when nothing makes it fail, with 1 when something does, and with 2 when it couldn’t check, for example because the ruleset has a mistake or there is no diagram at all.
 
 - **With a version before,** its rules hold as well. A pull request can’t get around a rule by taking it out or making it softer. A diagram is found again when its file or its heading has a new name.
 - **What couldn’t be checked is always named,** such as a rule with a name that isn’t in the diagram, a rule that is only a description, or a line that Mermaid leaves out. These are warnings. A diagram that can’t be read is an error.
+- **What is a queue or a store** it [reads as the editor does](#what-is-a-queue-or-a-store). With a ruleset, it tells you what isn’t clear. With a version before, it warns when somebody has said since then that a queue or a store is something else, as that can get around a rule.
 - **Only flowcharts are checked.** Diagrams of other types are counted, so that you know about them.
 - It is about the drawings. Whether the system is built that way, they can’t tell.
 
