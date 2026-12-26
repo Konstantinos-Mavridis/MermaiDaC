@@ -145,6 +145,8 @@ function standards(version, differences, was) {
   });
   const wasNotes = new Set(was ? checks.standardsIn(was).notes.map(withoutLine) : []);
   for (const note of result.notes) found.push(find('warning', 'approval', '', note, [Number((/\bline (\d+)/i.exec(note) || [])[1])], !wasNotes.has(withoutLine(note))));
+  // A call that is marked as one to do without stops a failure, and can keep a rule about one.
+  if (differences) for (const m of differences.marked) found.push(find('note', 'approval', '', `${checks.wordOf(m.whom)} is said to go on without ${checks.wordOf(m.what)}: ${m.because || 'no reason is given'}`, [m.line]));
   const fresh = differences ? differences.standards.approvals : result.approvals;
   for (const a of fresh) found.push(find('note', 'approval', a.id, `Approved by ${a.owner} until ${a.until}: ${a.because}`, [a.line]));
   return found;

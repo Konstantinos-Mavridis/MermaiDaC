@@ -8171,6 +8171,11 @@
       'who sends them': ['every publisher must declare schema', `A --> ${Q}; Q --> B`, '', ['A doesn\u2019t declare \u201cschema\u201d.']],
       'one that is named': ['A must not reach "Data store"', 'A --> B; B --> D[Data store]', '', ['A \u2192 B \u2192 D leads there (lines 2 and 3).']],
       'one that is named, and isn\u2019t there': ['A must not reach X', 'A --> B', '', null],
+      'a failure of each of a kind': ['a failure of every external must not reach every person', 'U:::person --> S; S --> E:::external; S --> F:::external; H:::person --> S2', '', ['A failure of E reaches U: U depends on S and S on E (lines 2 and 3).', 'A failure of F reaches U: U depends on S and S on F (lines 2 and 4).']],
+      'a failure that a queue keeps away': ['a failure of every service must not reach U', `U --> A; A --> ${Q}; Q --> B:::service`, '', []],
+      'a failure of a queue': ['a failure of any queue must not reach "U"', `U --> A; A --> ${Q}; Q --> B`, '', ['A failure of Broker reaches U: U depends on A and A on Broker (lines 2 and 3).']],
+      'a failure between two regions': ['a failure between any region and any region must not reach U', 'U --> A; subgraph EU; A; end; subgraph US; B; end; A --> B; class EU region; class US region', '', ['A failure between EU and US reaches U: U depends on A and A on B (lines 2 and 9).', 'A failure between US and EU reaches U: U depends on A and A on B (lines 2 and 9).']],
+      'a failure of something that isn\u2019t there': ['a failure of every gateway must not reach U', 'U --> A', '', null],
       'every element': ['every element must declare owner', 'A@{ owner: ann } --> B', '', ['B doesn\u2019t declare \u201cowner\u201d.']]
     };
     for (const [what, [rule, text, kinds, broken]] of Object.entries(cases)) {
@@ -8408,7 +8413,7 @@
       const all = Object.values(NAMES).flat();
       await type(`flowchart LR\n${all.map((name, i) => `  N${i}["${name}"] --> X`).join('\n')}`);
       const first = (name) => name.split('<br/>')[0];
-      equal(kindsShown(true).sort(), [...NAMES.queue.map((n) => `Name | ${n.replace(/<br\/>/, ' ')} | A queue`), ...NAMES.store.map((n) => `Name | ${n} | A store`)].sort(), 'the list');
+      equal(kindsShown(true).sort(), [...NAMES.queue.map((n) => `Name | ${n.split('<br/>')[0]} | A queue`), ...NAMES.store.map((n) => `Name | ${n} | A store`)].sort(), 'the list');
       equal(first(all[0]), 'Order queue', 'the first one');
     });
     await check('a name inside the text of a shape tells nothing', async () => {
@@ -8467,6 +8472,10 @@
         equal(kindsShown().length, 1, `the questions for ${text}`);
         equal(kindRows().length && opensKind('Is ').querySelector('.rv-more p').textContent, says, text);
       }
+    });
+    await check('a name can be the first line of a label, without its tags', async () => {
+      await type('flowchart LR\n  A --> B["<b>Tidings</b><br>keeps events for 7 days"]\n  B --> C\n  %% confirmed: Tidings is a queue');
+      equal(kindsShown(true), ['Confirmed | Tidings | A queue'], 'the list');
     });
     await check('a comment that says nothing is told, with the reason', async () => {
       const said = async (comment) => { await type(BUS('Bus[Hub]', `; %% confirmed: ${comment}`)); kindsShown(); return standardNotes().filter((one) => one.includes('confirms')); };
@@ -8544,6 +8553,25 @@
     act('file');
     await until(() => isOpen('modal-blocks') || ($('compare-list').innerHTML !== before && ($('compare-list').querySelector('table') || /can\u2019t be compared/.test($('compare-list').textContent))), 'the comparison');
   };
+  test('Compare: a rule about a failure, and what gets around it', onDisk, async (check) => {
+    await begin();
+    const was = chart('%% rule: a failure of Payments must not reach Customer; Customer --> Orders; Orders -->|publishes| Bus:::queue; Bus --> Payments');
+    await check('a change that lets it through breaks the rule of the version before', async () => {
+      await compares(was, `${was.replace(/  %% rule.*\n/, '')}\n  Orders --> Payments`);
+      equal(changeRows()[0], 'Broken | a failure of Payments must not reach Customer | Broken by this change', 'the first row');
+      ok(aboutRow('a failure of Payments').includes('A failure of Payments reaches Customer: Customer depends on Orders and Orders on Payments'), aboutRow('a failure of Payments'));
+    });
+    await check('a mark that keeps it is told as a new exception', async () => {
+      await compares(was, `${was}\n  Orders --> Payments\n  %% not essential: Payments for Orders because they can pay later`);
+      equal(changeRows().filter((one) => /^(?:Broken|Marked)/.test(one)), ['Marked | Orders goes on without Payments | A new exception'], 'the rows');
+      ok(aboutRow('Orders goes on without Payments').includes('The reason given: they can pay later'), aboutRow('Orders goes on without Payments'));
+    });
+    await check('and one that was there before isn\u2019t', async () => {
+      await compares(`${was}\n  Orders --> Payments\n  %% not essential: Payments for Orders`, `${was}\n  Orders --> Payments\n  Orders --> Mail\n  %% not essential: Payments for Orders`);
+      equal(changeRows().filter((one) => one.startsWith('Marked')), [], 'the rows');
+    });
+  });
+
   const BYPASS_RULE = '  %% rule: Client must go through Gateway to DB because it checks who is asking';
   const APPROVED = ['flowchart LR', BYPASS_RULE, '  Client --> Gateway', '  Gateway --> Orders', '  Orders --> DB[(Orders DB)]'].join('\n');
   const PROPOSED = APPROVED + '\n  Client -.-> Cache\n  Cache -.-> DB';
@@ -11390,6 +11418,106 @@ Decouple **payment processing**, because:
       equal(rulesSay(), '3 rules: 1 broken, 1 not checked', 'the status');
       ok(/^1 broken rule \u00b7 1 rule not checked: /.test(panel()), `the warning says ${panel()}`);
       ok($('st-rules').dataset.tip.endsWith('Line 2: broken\nLine 3: kept\nLine 4: not checked'), `the tip says ${$('st-rules').dataset.tip}`);
+    });
+  });
+  test('Rules: what a failure must not reach', {}, async (check) => {
+    await ready();
+    const CHAIN = 'Customer --> Orders --> Payments';
+    const CASES = {
+      'one that is reached, with the way': ['a failure of Payments must not reach Customer', CHAIN, '1 rule: 1 broken', 'A failure of Payments reaches Customer: Customer depends on Orders and Orders on Payments (line 3).'],
+      'with its reason': ['a failure of Payments must not reach Customer because orders go on', CHAIN, '1 rule: 1 broken', '(line 3). Its reason: orders go on.'],
+      'one that it doesn\u2019t reach': ['a failure of Customer must not reach Payments', CHAIN, '1 rule kept', null],
+      'other words for it': ['the failure of Payments must never affect Customer', CHAIN, '1 rule: 1 broken', 'A failure of Payments reaches Customer'],
+      'a queue in between keeps it': ['a failure of Payments must not reach Customer', 'Customer --> Orders -->|publishes| Bus:::queue\n  Bus --> Payments', '1 rule kept', null],
+      'the queue itself doesn\u2019t': ['a failure of Bus must not reach Customer', 'Customer --> Orders -->|publishes| Bus:::queue\n  Bus --> Payments', '1 rule: 1 broken', 'Orders on Bus'],
+      'who only waits isn\u2019t affected': ['a failure of Orders must not reach Payments', 'Customer --> Orders -->|publishes| Bus:::queue\n  Bus --> Payments', '1 rule kept', null],
+      'a fallback keeps it': ['a failure of Payments must not reach Customer', 'Customer --> Orders\n  Orders -->|circuit breaker| Payments\n  Orders -.->|fallback| Later', '1 rule kept', null],
+      'and so does a call that isn\u2019t essential': ['a failure of Payments must not reach Customer', `${CHAIN}\n  %% not essential: Payments for Orders because it can be paid later`, '1 rule kept', null],
+      'a group fails as a whole': ['a failure of "Data tier" must not reach Web', 'Web --> Api --> DB[(Data)]\n  subgraph D [Data tier]\n    DB\n  end', '1 rule: 1 broken', 'A failure of Data tier reaches Web'],
+      'a group is reached when one in it is': ['a failure of DB must not reach "Front end"', 'subgraph F [Front end]\n    Web\n    Help\n  end\n  Web --> DB[(Data)]', '1 rule: 1 broken', 'reaches Front end: Web depends on Data (line 7)'],
+      'the line between two': ['a failure between Orders and Payments must not reach Customer', CHAIN, '1 rule: 1 broken', 'A failure between Orders and Payments reaches Customer: Customer depends on Orders and Orders on Payments'],
+      'all lines between two groups, either way': ['a failure between Cloud and Site must not reach Customer', 'Customer --> A\n  subgraph Cloud\n    A\n    B\n  end\n  subgraph Site\n    C\n    D\n  end\n  D --> B\n  A --> C', '1 rule: 1 broken', 'A on C (lines 3 and 13)'],
+      'a line that nobody needs': ['a failure between Orders and Mail must not reach Customer', `${CHAIN}\n  Mail --> Orders`, '1 rule kept', null],
+      'no line between them': ['a failure between Customer and Payments must not reach Orders', CHAIN, '1 rule: 1 with nothing to check', null],
+      'without dotted links': ['a failure of Payments must not reach Customer, ignoring dotted links', 'Customer --> Orders -.-> Payments', '1 rule kept', null],
+      'a reply is followed by nobody': ['a failure of Customer must not reach Orders', 'Customer --> Orders\n  Orders -->|reply| Customer', '1 rule kept', null],
+      'by the first line of a label, without its tags': ['a failure of "Pay desk" must not reach Shop', 'S["<b>Shop</b><br>sells"] --> P["<b>Pay desk</b><br>takes money"]', '1 rule: 1 broken', 'A failure of Pay desk reaches Shop: Shop depends on Pay desk (line 3)'],
+      'a name that isn\u2019t there': ['a failure of Paymens must not reach Customer', CHAIN, '1 rule: 1 not checked', 'is \u201cPayments\u201d meant?'],
+      'one that is in the other': ['a failure of S must not reach Orders', `${CHAIN}\n  subgraph S\n    Orders\n  end`, '1 rule: 1 not checked', 'or in it']
+    };
+    for (const [what, [rule, body, status, says]] of Object.entries(CASES)) {
+      await check(what, async () => {
+        await type(`flowchart LR\n  %% rule: ${rule}\n  ${body}`);
+        equal(rulesSay(), status, `the status, as it warns ${panel()}`);
+        if (says) ok((panel() || '').includes(says), `the warning says ${panel()}`); else equal(panel(), null, 'the warning');
+      });
+    }
+    await check('while it isn\u2019t clear what something is, it is never kept', async () => {
+      const text = 'flowchart LR\n  %% rule: a failure of Bus must not reach Payments\n  Orders --> Bus@{ shape: h-cyl, label: "Orders DB" }\n  Bus --> Payments';
+      await type(text);
+      equal(rulesSay(), '1 rule: 1 not checked', 'drawn as a queue, and called a store');
+      ok(panel().includes('it hangs on what Orders DB is, and that isn\u2019t clear') && panel().includes('If it is a store, this is broken: A failure of Orders DB reaches Payments'), `the warning says ${panel()}`);
+      await type(`${text}\n  %% confirmed: Bus is a queue`);
+      equal(rulesSay(), '1 rule kept', 'a queue');
+      await type(`${text}\n  %% confirmed: Bus is a store`);
+      equal(rulesSay(), '1 rule: 1 broken', 'a store');
+    });
+    // Against a search that is written here on its own: with nothing but calls, all that lead to it are affected.
+    await check('100 random diagrams, against a plain search and the panel', async () => {
+      const chance = (n) => Math.floor(Math.random() * n), seen = { broken: 0, kept: 0, idle: 0 };
+      for (let round = 0; round < 100; round++) {
+        const size = 4 + chance(4), links = Array.from({ length: size + chance(size) }, () => { const a = chance(size); return [a, (a + 1 + chance(size - 1)) % size]; });
+        const [x, y, z] = [...Array(size).keys()].sort(() => Math.random() - 0.5), isLine = !chance(3);
+        const text = `flowchart LR\n  %% rule: a failure ${isLine ? `between N${x} and N${y} must not reach N${z}` : `of N${x} must not reach N${z}`}\n${Array.from({ length: size }, (_, i) => `  N${i}`).join('\n')}\n${links.map(([a, b]) => `  N${a} ${['-->', '==>', '-.->'][chance(3)]} N${b}`).join('\n')}`;
+        const cut = links.filter(([a, b]) => (a === x && b === y) || (a === y && b === x));
+        const hit = new Set(isLine ? cut.map(([a]) => a) : [x]);
+        for (const one of hit) for (const [a, b] of links) if (b === one) hit.add(a);
+        const wanted = isLine && !cut.length ? 'idle' : hit.has(z) ? 'broken' : 'kept';
+        await type(text);
+        equal(rulesSay(), { broken: '1 rule: 1 broken', kept: '1 rule kept', idle: '1 rule: 1 with nothing to check' }[wanted], `the status in round ${round}, for ${show(text)}`);
+        if (!isLine && !(round % 5)) { await fails(`N${x}\n`); equal(reaches().some((one) => one.startsWith(`Affected | N${z} |`)), wanted === 'broken', `the panel for ${show(text)}`); $('failure-close').click(); }
+        seen[wanted]++;
+      }
+      ok(seen.broken > 15 && seen.kept > 15 && seen.idle > 3, `too few of a kind: ${show(seen)}`);
+      return show(seen);
+    });
+    await check('a large diagram with ten of them takes little time', async () => {
+      await type('flowchart LR\n' + Array.from({ length: 10 }, (_, i) => `  %% rule: a failure of N${i} must not reach N${i + 300}`).join('\n') + '\n' + Array.from({ length: 700 }, (_, i) => `  N${i} --> N${(i * 7 + 11) % 700}\n  N${i} --> N${(i + 1) % 700}`).join('\n'));
+      const parsedAt = performance.now();
+      await type(`${source()}\n  N1 --> N5`);
+      const ms = Math.round(performance.now() - parsedAt);
+      ok(/broken/.test(rulesSay()) && ms < 9000, `${rulesSay()} after ${ms} ms`);
+      return `drawn and checked in ${ms} ms`;
+    });
+  });
+  test('Rules: made from a failure', {}, async (check) => {
+    await ready();
+    const form = () => $('failure-list').querySelector('.fail-rule form');
+    const offers = () => [...form().querySelectorAll('optgroup')].map((g) => `${g.label}: ${[...g.children].map((o) => o.textContent).join(', ')}`);
+    const makes = (whom) => rendered(() => { const s = form().querySelector('select'); s.value = [...s.options].find((o) => o.textContent === whom).value; form().requestSubmit(); });
+    await check('the panel offers whom it must not reach, first those that it doesn\u2019t', async () => {
+      await type(PAYS);
+      await fails('N[Notification');
+      equal([form().querySelector('label').firstChild.textContent + form().querySelector('b').textContent, offers()], ['Make it a rule: a failure of Notification Service', ['Not affected now: Payment Service, Payment Database', 'Affected now, so the rule is broken: Customer, API Gateway, Order Service']], 'the words and the choice');
+    });
+    await check('it goes into the diagram, and is checked at once', async () => {
+      await makes('Payment Service');
+      equal([source().split('\n').pop().trim(), rulesSay()], ['%% rule: a failure of N must not reach P', '1 rule kept'], 'the comment and the status');
+      clearToasts();
+      const s = form().querySelector('select');
+      s.value = [...s.options].find((o) => o.textContent === 'Payment Service').value;
+      form().requestSubmit();
+      equal([toasts(), source().match(/%% rule/g).length], [['This rule is in the diagram already'], 1], 'the same once more');
+      await makes('Customer');
+      equal(rulesSay(), '2 rules: 1 broken', 'one that is broken');
+      await undo();
+      equal(rulesSay(), '1 rule kept', 'one step back');
+    });
+    await check('for an arrow, it is about the line between the two', async () => {
+      await type(PAYS);
+      await fails('--> P');
+      await makes('Customer');
+      equal([source().split('\n').pop().trim(), rulesSay()], ['%% rule: a failure between O and P must not reach U', '1 rule: 1 broken'], 'the comment and the status');
     });
   });
   // The same questions, answered in the plainest way: every link becomes one between all that is in its ends.

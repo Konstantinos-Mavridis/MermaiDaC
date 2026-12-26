@@ -353,17 +353,21 @@ const ArchitectureChecks = (() => {
   // A pilot, for flowcharts. A rule is a comment in the diagram, which Mermaid leaves alone:
   //   %% rule: Client must go through Gateway to OrdersDB because it checks every request
   //   %% rule: Web must not reach OrdersDB
+  //   %% rule: a failure of Warehouse must not reach Customer because orders go on without it
   //   %% rule: no cycles, ignoring dotted links
   // It is about the drawing as it is written: whether a system is built so, nothing here can tell. A rule
   // that can't be checked is always said to be so, as it would seem to be kept otherwise.
 
   // Names can be written as they are, or in quotes when they have a word of the rule in them.
+  // Of one element, or of all lines between two: what fails comes first, and then who must not be affected.
+  const FAILURE = (name) => `(?:an?\\s+|the\\s+|any\\s+)?failure\\s+(?:of\\s+${name}|between\\s+${name}\\s+and\\s+${name})\\s+must\\s+(?:not|never)\\s+(?:reach|affect)\\s+${name}`;
   const RULE_FORMS = (() => {
     const name = '("[^"]+"|\\S.*?)';
     return [
       ['through', new RegExp(`^${name}\\s+must\\s+(?:go|pass)\\s+through\\s+${name}(?:\\s+to\\s+(?:reach\\s+)?${name})?$`, 'i')],
       ['apart', new RegExp(`^${name}\\s+must\\s+(?:not|never)\\s+reach\\s+${name}$`, 'i')],
-      ['round', /^no\s+cycles$/i]
+      ['round', /^no\s+cycles$/i],
+      ['fails', new RegExp(`^${FAILURE(name)}$`, 'i')]   // after “A must not reach B”, which it would be as well
     ];
   })();
   function readRules(src) {
@@ -384,7 +388,7 @@ const ArchitectureChecks = (() => {
   // Which element is meant: by its name, or else by its label. Gives the element, or why there is none.
   function meantBy(name, elements) {
     const small = name.toLowerCase();
-    for (const is of [(e) => e.name === name, (e) => e.label === name, (e) => e.name.toLowerCase() === small || e.label.toLowerCase() === small]) {
+    for (const is of [(e) => e.name === name, (e) => e.label === name, (e) => e.name.toLowerCase() === small || e.label.toLowerCase() === small, (e) => [headOf(e), wordOf(e)].some((one) => one.toLowerCase() === small)]) {
       const found = elements.filter(is);
       if (found.length === 1) return found[0];
       if (found.length) return `${found.length} elements are called “${name}”: use the name of one, ${found.slice(0, 3).map((e) => e.name).join(' or ')}`;
@@ -410,7 +414,7 @@ const ArchitectureChecks = (() => {
     for (const rule of rules) {
       const { kind, names, noDotted } = rule;
       if (type !== 'flowchart-v2') { rule.why = 'rules are only for flowcharts so far'; continue; }
-      if (!kind) { rule.why = 'write it as “A must go through B”, “A must go through B to C”, “A must not reach B” or “no cycles”'; continue; }
+      if (!kind) { rule.why = 'write it as “A must go through B”, “A must go through B to C”, “A must not reach B”, “a failure of A must not reach B” or “no cycles”'; continue; }
       if (!drawn.has(noDotted)) drawn.set(noDotted, architectureOf(parsed, src, noDotted, without));
       const elements = drawn.get(noDotted);
       judge(rule, elements, names.map((name) => meantBy(name, elements)), src);
@@ -436,6 +440,14 @@ const ArchitectureChecks = (() => {
       const target = firstOf(came, second);
       if (target) { const { words, links } = routeTo(target, came); rule.routes = [{ words: `${words} leads there`, links }]; }
       rule.state = target ? 'broken' : meant.includes(null) ? 'idle' : 'kept';
+    } else if (kind === 'fails') {
+      const [what, other, target] = meant.length > 2 ? meant : [meant[0], null, meant[1]];
+      const look = () => (meant.includes(null) ? null : fallsOn(elements, src, what, other, [target]));
+      const found = look();
+      rule.routes = (found || []).map(({ words, links }) => ({ words, links }));
+      rule.state = !found ? 'idle' : found.length ? 'broken' : 'kept';
+      const why = rule.state === 'kept' && hangsOn(elements, () => look().map(({ words }) => words));
+      if (why) Object.assign(rule, { state: 'unread', why });
     } else {
       const round = routesFrom(from, { closed: second });
       const targets = [];
@@ -823,6 +835,7 @@ const ArchitectureChecks = (() => {
       ['round', 'no\\s+cycles'],
       ['users', `${T}\\s+must\\s+have\\s+(?:at\\s+most\\s+|only\\s+)?one\\s+user`],
       ['declare', `${T}\\s+must\\s+declare\\s+(?:an?\\s+)?([\\w-]+)(?:(?:\\s*([=:])\\s*|\\s+(is|below|above|at\\s+least|at\\s+most)\\s+)("[^"]+"|\\S.*?))?`],
+      ['fails', FAILURE(T)],
       ['apart', `${T}\\s+must\\s+(?:not|never)\\s+reach\\s+${T}`],
       ['use', `${T}\\s+must\\s+(?:not|never)\\s+(?:use|call|access)\\s+${T}(?:\\s+directly)?`],
       ['through', `${T}\\s+must\\s+(?:go|pass)\\s+through\\s+${T}(?:\\s+to\\s+(?:reach\\s+)?${T})?`]
@@ -859,7 +872,7 @@ const ArchitectureChecks = (() => {
     if (!m || /^-?[1-9]\d{0,2}\.\d{3}$/.test(m[1])) return null;
     return { n: Number(m[1].replace(/,/g, '')) * (m[2] ? { k: 1e3, K: 1e3, M: 1e6 }[m[2]] : 1), unit: (m[3] || '').toLowerCase().replace(/\s+/g, '') };
   }
-  const HOW_TO_CHECK = '“every external must go through a gateway”, “every service must not reach X”, “no web may use a store”, “every store must have one user”, “every consumer must declare idempotent”, “links between regions need approval” or “no cycles”';
+  const HOW_TO_CHECK = '“every external must go through a gateway”, “every service must not reach X”, “a failure of every external must not reach X”, “no web may use a store”, “every store must have one user”, “every consumer must declare idempotent”, “links between regions need approval” or “no cycles”';
 
   // The ruleset in a text: { file, name, version, kinds, rules, notes }, or with a `problem` when it can't be used.
   // A rule that can't be checked has its reason in `why`, and is always said not to be checked.
@@ -925,7 +938,7 @@ const ArchitectureChecks = (() => {
       const listed = new Set([kind, ...(kinds.get(kind) || [])]);
       const tags = [...e.tags, ...['type', 'kind'].map((key) => (e.props.get(key) || '').toLowerCase())].filter(Boolean);
       if (tags.some((one) => listed.has(one) || oneOfThem(one) === kind)) return true;
-      if ([calledSo(e), wordOf(e)].some((name) => listed.has(name.toLowerCase()))) return true;
+      if ([calledSo(e), wordOf(e), headOf(e)].some((name) => listed.has(name.toLowerCase()))) return true;
       // By a word in its label. A group called "Services" isn't one, but all in it are. The store of a service isn't.
       if (!isLoose || ['consumer', 'publisher', 'element', 'group'].includes(known) || (known !== 'store' && known !== 'queue' && (isStore(e) || isQueue(e)))) return false;
       const says = (one, word) => ` ${plainWords(one)} `.includes(` ${word} `);
@@ -935,7 +948,7 @@ const ArchitectureChecks = (() => {
     // The outermost ones: what a group is, isn't asked of all in it again.
     const of = ({ kind, name }, isLoose) => {
       const asked = kind || (kinds.has(oneOfThem(name)) ? oneOfThem(name) : '');
-      const all = elements.filter((e) => (asked ? has(e, asked, isLoose) : [calledSo(e), wordOf(e)].some((one) => one.toLowerCase() === name.toLowerCase())));
+      const all = elements.filter((e) => (asked ? has(e, asked, isLoose) : [calledSo(e), wordOf(e), headOf(e)].some((one) => one.toLowerCase() === name.toLowerCase())));
       const found = new Set(all);
       return all.filter((e) => { for (let g = e.parent; g; g = g.parent) if (found.has(g)) return false; return true; });
     };
@@ -1010,18 +1023,16 @@ const ArchitectureChecks = (() => {
       if (result.isAll === false) unsure.add(rule.id.toLowerCase());
       result.state = open.length ? 'broken' : result.isAll === false ? 'unread' : result.cases.length ? 'approved' : result.covered.length ? 'kept' : 'idle';
       if (result.state === 'unread') result.why = `${result.cases.length} ways round were found, and all are approved, but there are more than can be looked at`;
-      else if (result.state !== 'broken') Object.assign(result, hangsOn(rule, counting));
+      else if (result.state !== 'broken') Object.assign(result, doubtOn(rule, counting));
       return result;
     });
-    // A rule that would be broken if an element were what it could be as well isn't kept: that has to be said first.
-    function hangsOn(rule, counting) {
-      for (const e of version.elements) for (const is of readingOf(e).could) {
-        const { elements } = drawing(rule.noDotted);
-        const other = asIf(e, is, () => casesOf(rule, { elements, kinds: kindsIn(ruleset, elements, links) }, links.filter((l) => !rule.noDotted || l.stroke !== 'dotted'), version.src, (all) => counting.has(caseKey(rule.id, all))));
-        const open = other.cases.filter((c) => !counting.has(caseKey(rule.id, c.elements)));
-        if (open.length) return { state: 'unread', isDoubted: true, why: `it hangs on what ${wordOf(e)} is, and that isn’t clear: ${readingOf(e).how}. If it is ${KIND_WORDS[is]}, this is broken: ${textsOf(open, 1).replace(/[.\s]+$/, '')}. Say what it is, as in “%% confirmed: ${calledSo(e)} is ${KIND_WORDS[is]}”` };
-      }
-      return null;
+    function doubtOn(rule, counting) {
+      const { elements } = drawing(rule.noDotted);
+      const why = hangsOn(version.elements, () => {
+        const { cases } = casesOf(rule, { elements, kinds: kindsIn(ruleset, elements, links) }, links.filter((l) => !rule.noDotted || l.stroke !== 'dotted'), version.src, (all) => counting.has(caseKey(rule.id, all)));
+        return cases.filter((c) => !counting.has(caseKey(rule.id, c.elements))).map((c) => c.text);
+      });
+      return why ? { state: 'unread', isDoubted: true, why } : null;
     }
     // Those that are of no kind the ruleset speaks of. Its rules for kinds don't look at them.
     const { elements, kinds } = drawing(false);
@@ -1089,6 +1100,21 @@ const ArchitectureChecks = (() => {
       const { rounds, isAll } = roundsIn(elements, ({ way }) => isApproved(way));
       for (const { words, links: by, way } of rounds) { const own = placed(by); add(way, `${words} goes round (${linesOf(own)}).`, own); }
       return { covered: namesOf(linked), cases, isAll, why: linked.length ? '' : 'there are no links in the diagram' };
+    }
+    if (form === 'fails') {
+      const [whats, others, targets] = (third ? [first, second, third] : [first, null, second]).map((term) => term && kinds.of(term, true));
+      if (!whats.length) return nothing(first);
+      if (others && !others.length) return nothing(second);
+      if (!targets.length) return nothing(third || second);
+      const covered = [], between = `there is no arrow between ${first.said}${others ? ` and ${second.said}` : ''}`;
+      for (const what of whats) for (const other of others || [null]) {
+        if (other && (isIn(what, other) || isIn(other, what))) continue;
+        const found = fallsOn(elements, src, what, other, targets);
+        if (!found) continue;
+        covered.push(other ? `${name(what)} – ${name(other)}` : name(what));
+        for (const { target, words, links: by } of found) { const own = placed(by); add([what, ...(other ? [other] : []), target], `${words} (${linesOf(own)}).`, own); }
+      }
+      return { covered, cases, why: covered.length ? '' : between };
     }
     if (form === 'links') {
       const groups = elements.filter((e) => kinds.has(e, first.kind, true));
@@ -1392,12 +1418,13 @@ const ArchitectureChecks = (() => {
   const TAKES = /\b(?:deliver(?:s|ed)?|consum(?:es?|ed)|subscri(?:bes?|bed)|dequeues?|polls?)\b/i;
 
   // What is worked out once goes by the ruleset as well, as that can say what an element is.
-  function keptFor() {
-    let of = null, kept = new WeakMap();
-    return () => { if (of !== given.ruleset) { of = given.ruleset; kept = new WeakMap(); } return kept; };
-  }
-  const readings = keptFor();
+  // While something is only assumed about an element, nothing is kept.
   let assumed = null;
+  function keptFor(isAlways = false) {
+    let of = null, kept = new WeakMap();
+    return () => { if (assumed && !isAlways) return new WeakMap(); if (of !== given.ruleset) { of = given.ruleset; kept = new WeakMap(); } return kept; };
+  }
+  const readings = keptFor(true);
   // Does something as if an element were something else, to see whether the result hangs on it.
   function asIf(e, is, work) {
     assumed = { key: drawnBy(e), is };
@@ -1407,6 +1434,15 @@ const ArchitectureChecks = (() => {
     const known = readings();
     if (!known.has(e)) known.set(e, readAs(e));
     return assumed && assumed.key === drawnBy(e) ? { ...known.get(e), is: assumed.is } : known.get(e);
+  }
+  // A rule that would be broken if an element were what it could be as well isn't kept: that has to be said first.
+  // `look` gives what breaks it, as texts. Says on what it hangs, or nothing.
+  function hangsOn(elements, look) {
+    for (const e of elements) for (const is of readingOf(e).could) {
+      const [text] = asIf(e, is, look);
+      if (text) return `it hangs on what ${wordOf(e)} is, and that isn’t clear: ${readingOf(e).how}. If it is ${KIND_WORDS[is]}, this is broken: ${text.replace(/[.\s]+$/, '')}. Say what it is, as in “%% confirmed: ${calledSo(e)} is ${KIND_WORDS[is]}”`;
+    }
+    return '';
   }
   const isQueue = (e) => readingOf(e).is === 'queue';
   const isStore = (e) => readingOf(e).is === 'store';
@@ -1423,7 +1459,7 @@ const ArchitectureChecks = (() => {
     const { ruleset } = given;
     if (ruleset && !ruleset.problem) for (const [kind, names] of ruleset.kinds) {
       const is = kindOfWord(kind);
-      if (is && [calledSo(e), wordOf(e), ...e.tags].some((name) => names.includes(name.toLowerCase()))) declared.push({ is, how: `the ruleset lists it as “${kind}”` });
+      if (is && [calledSo(e), wordOf(e), headOf(e), ...e.tags].some((name) => names.includes(name.toLowerCase()))) declared.push({ is, how: `the ruleset lists it as “${kind}”` });
     }
     if (declared.length) return said(declared, 'declared');
 
@@ -1978,7 +2014,12 @@ const ArchitectureChecks = (() => {
   // is meant: the links that go and come are just those, and all else is as it was. Which one is right, the
   // drawing can't tell, so each says what it costs. `ways` gives the choices it leaves, and `plan` what to do:
   // the links to take out, the elements to `make`, the lines to `add`, and which links these are.
-  const wordOf = (e) => (e.label && !e.isGroup ? e.label : calledSo(e)).replace(/\s*<br\s*\/?>\s*/gi, ' ').trim();
+  // What an element says, without the tags that only say how it looks. `headOf` is its first line: what comes after it
+  // is mostly a description, as in <b>Cloud broker</b><br>keeps events for 7 days.
+  const LOOK_TAGS = /<\/?(?:b|i|u|s|em|strong|small|big|sub|sup|code|span|font|p|div)(?:\s[^<>]*)?>/gi;
+  const cleaned = (text) => text.replace(LOOK_TAGS, '').replace(/\s+/g, ' ').trim();
+  const wordOf = (e) => cleaned((e.label && !e.isGroup ? e.label : calledSo(e)).replace(/\s*<br\s*\/?>\s*/gi, ' '));
+  const headOf = (e) => (e.label && !e.isGroup && e.label.split(/<br\s*\/?>/i).map(cleaned).find((line) => SAYS_SOMETHING.test(line))) || wordOf(e);
 
   /* ---------- What changed since another version ---------- */
   // For flowcharts. The version before is a text: the diagram as it was last saved, or another file. Its rules
@@ -2206,12 +2247,15 @@ const ArchitectureChecks = (() => {
     const findings = { fresh, over, moreFresh, moreOver, isAll: reviews.every((r) => r.circles.isAll) };
     const [acceptedWas, acceptedNow] = [was.src, now.src].map(readAccepted);
     const accepted = acceptedNow.filter((a) => !acceptedWas.some((b) => b.said === a.said && b.because === a.because));
+    // A mark that stops a failure can keep a rule about one, so a new one is told as well.
+    const [markedWas, markedNow] = [was, now].map((v) => readMarks(v).filter((m) => !m.why));
+    const marked = markedNow.filter((m) => !markedWas.some((o) => standsFor(o.what) === standsFor(m.what) && standsFor(o.whom) === standsFor(m.whom)));
     const broken = (list) => list.filter((r) => r.state === 'broken').length;
     const size = (v, isGroup) => v.elements.filter((e) => e.isGroup === isGroup).length;
     const standards = standardChanges(was, now, without, twins);
     const decided = decisionChanges(was, now, without, twins, unlikeWas, unlikeNow);
     return {
-      rows, rules, findings, accepted, standards, decided, twins,
+      rows, rules, findings, accepted, marked, standards, decided, twins,
       counts: [
         ['Elements', size(was, false), size(now, false)], ['Groups', size(was, true), size(now, true)],
         ['Links', was.links.length, now.links.filter((l) => !without.has(l.id)).length],
@@ -2273,7 +2317,7 @@ const ArchitectureChecks = (() => {
     const missing = rule.gone && rule.gone.length ? `${inWords(rule.gone.map((name) => `“${name}”`))} ${rule.gone.length === 1 ? 'isn’t' : 'aren’t'} there any more.` : '';
     if (isKept && was !== 'broken' && !text && !missing) return null;
     const chip = is === 'broken' ? 'Broken' : is === 'unread' ? 'Not checked' : was === 'broken' ? 'Kept again' : !own ? 'Taken out' : !isSame || !hasReason ? 'Rewritten' : 'No case';
-    const says = is === 'broken' ? `${was === 'broken' ? 'It was broken before as well.' : 'This change breaks it.'} ${aboutRoutes(rule)}` : is === 'unread' ? `It couldn’t be checked in the version before: ${rule.why}.` : was === 'broken' ? 'It was broken, and holds now.' : is === 'idle' ? 'Nothing leads where it is about now.' : 'It still holds.';
+    const says = is === 'broken' ? `${was === 'broken' ? 'It was broken before as well.' : 'This change breaks it.'} ${aboutRoutes(rule)}` : is === 'unread' ? `${was === 'unread' ? 'It couldn’t be checked in the version before' : 'It can’t be told any more'}: ${rule.why}.` : was === 'broken' ? 'It was broken, and holds now.' : is === 'idle' ? 'Nothing leads where it is about now.' : 'It still holds.';
     const links = rule.routes.flatMap((r) => r.links);
     return {
       key: `r${before.line}`, chip, tone: is === 'broken' ? 'broken' : is === 'unread' || (isKept && was !== 'broken') ? 'likely' : 'added', title: before.said,
@@ -2329,6 +2373,7 @@ const ArchitectureChecks = (() => {
       ...found.findings.fresh.map((f) => ({ key: `f${f.key}`, chip: FINDINGS[f.kind].basis, tone: FINDINGS[f.kind].basis === 'Fact' ? 'added' : 'likely', title: `New: ${FINDINGS[f.kind].title.toLowerCase()}`, sub: f.names.join(', '), isNames: true, about: `${f.about}${f.accepted ? ` It is accepted: ${f.accepted.because || 'without a reason'}.` : ''}`, lines: [...new Set(f.links.map((l) => l.line))], parts: [...f.elements.map(drawnBy), ...f.links.map((l) => l.id)] })),
       ...found.findings.over.map((f) => ({ key: `F${f.key}`, chip: 'Gone', tone: 'changed', title: `No longer: ${FINDINGS[f.kind].title.toLowerCase()}`, sub: f.names.join(', '), isNames: true, about: `In the version before: ${f.about}`, lines: [], parts: [], was: [...f.elements.map(drawnBy), ...f.links.map((l) => l.id)] })),
       ...[[found.findings.moreFresh, 'New', 'likely'], [found.findings.moreOver, 'Gone', 'changed']].filter(([n]) => n).map(([n, chip, tone]) => ({ key: `more ${chip}`, chip, tone, title: `${n} more circular ${n === 1 ? 'dependency' : 'dependencies'}`, sub: 'By the same changes', about: 'Every change that takes part is in one of those above as well.', lines: [], parts: [] })),
+      ...found.marked.map((m) => ({ key: `m${m.line}`, chip: 'Marked', tone: 'likely', title: `${wordOf(m.whom)} goes on without ${wordOf(m.what)}`, sub: 'A new exception', about: `So a failure of ${wordOf(m.what)} doesn’t reach ${wordOf(m.whom)}, nor who depends on it. ${m.because ? `The reason given: ${m.because}` : 'No reason is given.'}`, lines: [m.line], parts: [drawnBy(m.what), drawnBy(m.whom)] })),
       ...found.accepted.map((a) => ({ key: `a${a.line}`, chip: 'Accepted', tone: 'likely', title: a.said, sub: 'A new exception', about: a.because ? `The reason given: ${a.because}` : 'No reason is given.', lines: [a.line], parts: [] }))
     ];
     const { standards } = found;
@@ -2420,7 +2465,7 @@ const ArchitectureChecks = (() => {
   const unitsIn = (e) => [...allIn(e)].filter((one) => !one.children.length);
   // How to call an element: by its label. When several have the same, its group or its name says which one.
   function namesIn(elements) {
-    const labels = new Map(elements.map((e) => [e, wordOf(e)]));
+    const labels = new Map(elements.map((e) => [e, headOf(e)]));
     const alike = new Map();
     for (const e of elements) if (!e.children.length) alike.set(labels.get(e), [...(alike.get(labels.get(e)) || []), e]);
     return (e) => {
@@ -2456,17 +2501,44 @@ const ArchitectureChecks = (() => {
   // Who is affected when one element fails, for each of them: a map from the element to the others.
   const fallsOf = keptFor();
   function fallsIn(version) {
-    if (!fallsOf().has(version)) {
+    const kept = fallsOf();
+    if (!kept.has(version)) {
       const marks = readMarks(version), name = namesIn(version.elements);
-      fallsOf().set(version, new Map(version.elements.filter((e) => !e.children.length).map((e) => [e, reachOf(version, new Set([e]), new Set(), marks, name, true)])));
+      kept.set(version, new Map(version.elements.filter((e) => !e.children.length).map((e) => [e, reachOf(version, new Set([e]), new Set(), marks, name, true)])));
     }
-    return fallsOf().get(version);
+    return kept.get(version);
+  }
+
+  // For a rule about a failure: whom it affects of `targets`, when all in `what` fails, or all lines between `what`
+  // and `other`: [{ target, words, links }]. Null when there is no line between them. Who only waits for messages, or
+  // goes on with a fallback, a cache or a copy, isn't affected, as in “What if this fails?”.
+  const versionsOf = new WeakMap();
+  function versionFrom(elements, src) {
+    if (!versionsOf.has(elements)) {
+      const links = new Map();
+      for (const from of elements) for (const { id, to, way, link } of from.out) if (!links.has(id)) links.set(id, { ...link, id, from, to, way: way === 'both' ? 'both' : 'on', get line() { return lineOf(src, link.start); } });
+      versionsOf.set(elements, { src, elements, links: [...links.values()] });
+    }
+    return versionsOf.get(elements);
+  }
+  function fallsOn(elements, src, what, other, targets) {
+    const version = versionFrom(elements, src), name = namesIn(elements);
+    const joins = (a, b) => (isIn(a, what) && isIn(b, other)) || (isIn(a, other) && isIn(b, what));
+    const cut = new Set(other ? version.links.filter((l) => joins(l.from, l.to)) : []);
+    if (other && !cut.size) return null;
+    const { states } = reachOf(version, new Set(other ? [] : unitsIn(what)), cut, readMarks(version), name);
+    return targets.flatMap((target) => {
+      if (!other && isIn(target, what)) return [];
+      const hit = unitsIn(target).map((unit) => states.get(unit)).find((s) => s && s.state === 'affected');
+      return hit ? [{ target, links: hit.links, words: `A failure ${other ? `between ${name(what)} and ${name(other)}` : `of ${name(what)}`} reaches ${name(target)}: ${hit.text.replace(/ \(lines? [^()]*\)\.$/, '')}` }] : [];
+    });
   }
 
   // Who needs whom in a version. It is asked for once for each element when their failures are compared.
   const neededIn = keptFor();
   function needsIn(version) {
-    if (neededIn().has(version)) return neededIn().get(version);
+    const kept = neededIn();
+    if (kept.has(version)) return kept.get(version);
     const { elements, links } = version;
     const units = elements.filter((e) => !e.children.length);
     const within = new Map();
@@ -2490,8 +2562,8 @@ const ArchitectureChecks = (() => {
     // Those that need an answer, by what they need it from.
     const needing = new Map();
     needs.forEach((d, i) => { d.at = i; if (d.kind !== 'take') { if (!needing.has(d.on)) needing.set(d.on, []); needing.get(d.on).push(d); } });
-    neededIn().set(version, { units, needs, gives, own, isReply, membersOf, needing, firm: null });
-    return neededIn().get(version);
+    kept.set(version, { units, needs, gives, own, isReply, membersOf, needing, firm: null });
+    return kept.get(version);
   }
   // What is reached when the elements in `failed` fail and the links in `cut` lead nowhere. Gives a `state` for
   // each element that is: 'affected', 'waiting', 'limited' or 'idle', with the reason in words and its links.

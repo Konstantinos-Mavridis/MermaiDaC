@@ -159,6 +159,7 @@ A flowchart can say what has to hold in it. Rules are comments, so Mermaid and e
 flowchart LR
   %% rule: Client must go through Gateway because it checks who is asking
   %% rule: Web must not reach OrdersDB
+  %% rule: a failure of Payments must not reach Client because orders go on without it
   %% rule: no cycles, ignoring dotted links
 ```
 
@@ -167,12 +168,14 @@ flowchart LR
 | `A must go through B` | Whatever leaves A goes to B first |
 | `A must go through B to C` | Only the ways from A to C have to |
 | `A must not reach B` | No way leads from A to B, however long |
+| `a failure of A must not reach B` | When A fails, B isn’t affected, as in [What if this fails?](#what-if-this-fails). If A is a group, all in it fails at once. |
+| `a failure between A and B must not reach C` | The same, when all lines between A and B are cut |
 | `no cycles` | Nothing leads back to itself through others |
 
 - When a rule is broken, the warning names the shortest way that breaks it, with its lines. Those lines and links stand out until it is kept again.
 - Links count in the direction of their arrows. Lines without an arrow lead nowhere. A link to a group leads to everything in it, and one from a group leads on from everything in it. The outline, focus and the [review](#review) treat groups the same way.
 - One arrow both ways isn’t a cycle by itself, at a group either. With another way back, it is.
-- A and B can be names, labels or groups. Put a name in quotes when it has a word of the rule in it.
+- A and B can be names, labels or groups. If a label has several lines, the first one is enough. Put a name in quotes when it has a word of the rule in it.
 - A rule that can’t be checked is never said to be kept: the warning says why, and the status bar counts what is kept, broken and not checked.
 
 The rules are about the diagram. Whether the system is built that way, they can’t tell.
@@ -277,6 +280,7 @@ A description alone can’t be checked, so each rule has a `check`:
 | `every external must go through a gateway` | An arrow that leaves one for anything else first. With `to every service`, only the ways there count. |
 | `no external may reach a store` | Any way there, however long, with one case for each store |
 | `no web may use a store directly` | An arrow between the two |
+| `a failure of every external must not reach every customer` | Each way for a failure to get there. Also `a failure between … and … must not reach …`, as in a [rule](#rules). |
 | `every store must have one user` | A second one that uses it. A relay that hands on to a queue isn’t counted. |
 | `every consumer must declare idempotent` | One without it, as in `Payments@{ idempotent: true }` |
 | `every service must declare tier = gold` | One with another value, or without one |
@@ -337,6 +341,8 @@ The canvas and a list show what that can reach, each with its reason and its lin
 ```
 %% not essential: Notification for Orders because an order is valid without it
 ```
+
+**Make it a rule** at the end of the list says whom this failure must never reach. The [rule](#rules) goes into the diagram as a comment. From then on it is checked with every change, also on the [command line](#command-line), and it can be an assumption of a [decision](#decisions). Who only waits for messages, or goes on with a fallback, isn’t affected, so that doesn’t break it. To see what a rule rests on, look at the failure here.
 
 To see what the same failure reaches in two versions of a diagram, [compare them](#the-same-failure-in-both-versions).
 
@@ -418,7 +424,7 @@ The example compares three ways to run work in the background. Its ratings are a
 - **Rules of the version before.** They are checked in both versions, so a change can’t get around a rule by taking it out, rewriting it, or giving its names to other elements. For each one that is broken, taken out or changed, it says so, with the way that breaks it.
 - **Decisions** that have to be reconsidered because of it, or read again.
 - **[In numbers](#in-numbers):** which of the twelve changed, and by how much.
-- **What stands out** in the [review](#review) now and didn’t before, and exceptions that were added.
+- **What stands out** in the [review](#review) now and didn’t before, and exceptions that were added, such as a call that is said not to be essential.
 - **Added, removed and changed** elements, groups and links, such as a link that was turned around or an element that moved to another group. The order of the lines and the styles make no difference.
 - **What counts as something else,** such as a queue that is none any more, with the reason: the rules and the review go by it.
 - **Likely renamed.** An element with a new name but the same label, or the same links, is taken for the same one. That is only likely, so you can say that they are two.

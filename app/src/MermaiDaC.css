@@ -700,6 +700,12 @@ kbd:empty { display: none; }
 .cp-acts, .cp-choices { display: flex; flex-wrap: wrap; gap: 6px; }
 .cp-acts { margin-top: 10px; }
 .cp-choices { padding: 4px 10px 8px; }
+.fail-rule { padding: 6px 10px 8px; }
+.fail-rule form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.fail-rule label { flex: 1 1 180px; min-width: 0; font-size: 12px; line-height: 1.5; color: var(--fg-1); overflow-wrap: anywhere; }
+.fail-rule b { font-weight: 600; color: var(--fg-0); }
+.fail-rule select { display: block; width: 100%; height: 30px; margin-top: 4px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-2); color: var(--fg-0); font: inherit; }
+.fail-rule :is(option, optgroup) { background: var(--pop-bg); color: var(--fg-0); }
 .cp-choices .btn { max-width: 100%; height: auto; min-height: 30px; padding-block: 5px; white-space: normal; text-align: left; }
 .cp-choices time { white-space: nowrap; }
 .cp-tried { margin: 0 8px 4px; border-radius: 6px; background: var(--warn-soft); color: var(--fg-1); }

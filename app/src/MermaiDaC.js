@@ -8746,7 +8746,23 @@ A message broker, as it decouples payment processing from orders.
     return `<li class="rv-note rc-head">${failureHead(found)}</li>${wideChoice(found)}`
       + parts.map(([title, all]) => `<li class="rv-part">${title}</li>${all.map(row).join('')}`).join('')
       + (canBeBeside() ? '<li class="cp-choices"><button type="button" class="btn btn-soft" data-act="beside">Compare with the version before</button></li>' : '')
-      + notes.map((note) => `<li class="rv-note">${esc(note)}</li>`).join('');
+      + ruleOffer(found) + notes.map((note) => `<li class="rv-note">${esc(note)}</li>`).join('');
+  }
+
+  // What must never happen can be made a rule: the diagram is checked for it from then on, here and on the command line.
+  const failingWords = ({ element, link, across }) => {
+    if (element) return `of ${inQuotes(calledSo(element))}`;
+    const [a, b] = failing.isWide && across ? across.sides : [link.from, link.to];
+    return `between ${inQuotes(calledSo(a))} and ${inQuotes(calledSo(b))}`;
+  };
+  function ruleOffer(found) {
+    const { element, link, name, failed, states, version } = found;
+    const ends = element ? failed : new Set([link.from, link.to].flatMap(unitsIn));
+    const isHit = (unit) => states.has(unit) && states.get(unit).state === 'affected';
+    const others = version.elements.filter((e) => !e.children.length && !(element ? ends.has(e) : [link.from, link.to].includes(e)) && isLinked(e));
+    const part = (title, list) => (list.length ? `<optgroup label="${title}">${list.map((e) => `<option value="${esc(drawnBy(e))}">${esc(name(e))}</option>`).join('')}</optgroup>` : '');
+    if (!others.length) return '';
+    return `<li class="fail-rule"><form data-act="rule"><label>Make it a rule: a failure ${element ? `of <b>${esc(name(element))}</b>` : 'here'} must not reach<select name="whom">${part('Not affected now', others.filter((e) => !isHit(e)))}${part('Affected now, so the rule is broken', others.filter(isHit))}</select></label><button type="submit" class="btn btn-soft">Add the rule</button></form></li>`;
   }
 
   const reachAt = (el) => (reached && el.closest('[data-row]') ? reached.rows.get(el.closest('[data-row]').dataset.row) : null);
@@ -8773,6 +8789,13 @@ A message broker, as it decouples payment processing from orders.
   });
   failureList.addEventListener('submit', (e) => {
     e.preventDefault();
+    if (e.target.dataset.act === 'rule') {
+      const found = failing && failureIn(versionShown(), failing.key, failing), whom = found && found.version.elements.find((one) => drawnBy(one) === e.target.elements.whom.value);
+      if (!whom) return;
+      const words = `rule: a failure ${failingWords(found)} must not reach ${inQuotes(calledSo(whom))}`;
+      if (code.value.includes(`%% ${words}`)) toast('This rule is in the diagram already', 'info'); else addComment(words, 'Added as a rule, in a comment. Write “because …” behind it to say why');
+      return;
+    }
     const row = reachAt(e.target);
     const reason = e.target.querySelector('input').value.trim();
     if (row && reason) addComment(`not essential: ${inMark(calledSo(row.need.on))} for ${inMark(calledSo(row.need.who))} because ${reason}`, 'Marked, with your reason in the diagram');

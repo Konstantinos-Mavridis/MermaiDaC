@@ -184,6 +184,26 @@ test('a queue is one however it is written, and what isn’t clear is never kept
   assert.match(e.diagrams[0].findings[1].text, /^Rail counts as neither a queue nor a store until somebody says what it is: arrows there say “publishes” and “delivers”, .* Before, it counted as a queue\./);
 });
 
+test('what a failure must not reach, in a ruleset and in a decision', () => {
+  const RULESET = ['architecture:', '  rules:', '    - id: F1', '      check: a failure of every external must not reach Customer'];
+  const calls = chart('Customer --> Orders', 'Orders --> Bank:::external'), events = chart('Customer --> Orders', 'Orders -->|publishes| Bus:::queue', 'Bus --> Bank:::external');
+  const own = folder({ 'now/rules.yml': RULESET, 'now/a.mmd': calls, 'before/a.mmd': events, 'now/b.mmd': events, 'before/c.mmd': events, 'now/c.mmd': [...calls, '  %% not essential: Bank for Orders because it can be paid later'] });
+  const a = json(own, ['--ruleset', 'rules.yml', '--base', '../before', 'a.mmd']);
+  assert.deepEqual([a.code, said(a)[0]], [1, 'error | ruleset | F1 | 2, 3']);
+  assert.equal(a.diagrams[0].findings[0].text, 'A failure of Bank reaches Customer: Customer depends on Orders and Orders on Bank (lines 2 and 3).');
+  assert.equal(run(own, ['--ruleset', 'rules.yml', 'b.mmd']).code, 0);
+  // A mark that stops the failure keeps the rule, so it is told.
+  const c = json(own, ['--ruleset', 'rules.yml', '--base', '../before', 'c.mmd']);
+  assert.deepEqual([c.code, c.diagrams[0].findings.filter((f) => f.kind === 'approval').map((f) => `${f.level}: ${f.text}`)], [0, ['note: Orders is said to go on without Bank: it can be paid later']]);
+
+  const adr = ['---', 'status: accepted', 'assumes:', '  - a failure of Bank must not reach Customer', '---', '# ADR-7: Orders go on without the bank', ''];
+  const other = folder({ 'now/adr/0007-bank.md': adr, 'now/a.mmd': [...calls, '  %% decision: ADR-7 for Orders'], 'now/b.mmd': [...events, '  %% decision: ADR-7 for Orders'] });
+  const d = json(other, ['--decisions', 'adr', 'a.mmd']);
+  assert.deepEqual(said(d), ['warning | decision | ADR-7: Orders go on without the bank | 2, 3']);
+  assert.match(d.diagrams[0].findings[0].text, /^It has to be reconsidered\. It assumes “a failure of Bank must not reach Customer”\. A failure of Bank reaches Customer/);
+  assert.deepEqual(said(json(other, ['--decisions', 'adr', 'b.mmd'])), []);
+});
+
 test('in GitHub Actions: marks at the lines, and the report in the summary', () => {
   const own = folder({ 'now/a,b.mmd': chart('%% rule: A must not reach B because 100% sure: yes', 'A --> B') });
   const summary = join(own, 'summary.md');
