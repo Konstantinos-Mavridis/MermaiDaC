@@ -1,0 +1,143 @@
+# Makes a draft release from a version tag (v1.0.0). Nothing is public until you publish the draft on GitHub.
+#
+# The tests are those of the Tests workflow, which runs on every push to main. A tag on a commit of main
+# waits for that run and relies on it: it fails when Tests failed, and runs them itself only when Tests has
+# no result for that commit. Then it builds the page (the same sources always give the same page), checks
+# that it draws diagrams, records that it needs no connection, writes that record into the summary of this
+# run, and attaches the page to the draft.
+#
+# Started by hand (Actions > Release > Run workflow) it does all of that but the draft.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  tested:
+    name: Wait for the tests of this commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      actions: read   # to see the runs of Tests
+    outputs:
+      passed: ${{ steps.wait.outputs.passed }}
+    steps:
+      - name: Wait for Tests on this commit
+        id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Pushing main and the tag together starts both workflows at about the same time, so
+          # Tests may not have started yet: it gets two minutes to show up.
+          for try in $(seq 1 84); do
+            runs=$(gh api "repos/$GH_REPO/actions/workflows/tests.yml/runs?head_sha=$GITHUB_SHA&per_page=30" \
+              --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")]')
+            if [ "$(jq '[.[] | select(.conclusion == "success")] | length' <<< "$runs")" -gt 0 ]; then
+              echo "Tests passed on $GITHUB_SHA: $(jq -r '[.[] | select(.conclusion == "success")][0].html_url' <<< "$runs")"
+              echo "passed=true" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            if [ "$(jq '[.[] | select(.status != "completed")] | length' <<< "$runs")" -eq 0 ]; then
+              failed=$(jq -r '[.[] | select(.conclusion == "failure" or .conclusion == "timed_out")][0].html_url // ""' <<< "$runs")
+              if [ -n "$failed" ]; then echo "::error::Tests failed on $GITHUB_SHA: $failed"; exit 1; fi
+              if [ "$(jq 'length' <<< "$runs")" -gt 0 ] || [ "$try" -ge 4 ]; then
+                echo "Tests has no result for $GITHUB_SHA, so this workflow runs them."
+                echo "passed=false" >> "$GITHUB_OUTPUT"; exit 0
+              fi
+            fi
+            sleep 30
+          done
+          echo "::error::Tests didn't finish on $GITHUB_SHA within 42 minutes."; exit 1
+
+  tests:
+    name: Tests
+    needs: tested
+    if: needs.tested.outputs.passed != 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/tests.yml
+
+  release:
+    name: Build, check and release
+    needs: [tested, tests]
+    if: always() && needs.tested.result == 'success' && (needs.tests.result == 'success' || needs.tests.result == 'skipped')
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write   # to make the release
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      # Pinned to a commit, so a moved tag can't change what runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that the tag matches the version in the source
+        if: github.ref_type == 'tag'
+        run: |
+          $version = [regex]::Match((Get-Content app/src/MermaiDaC.js -Raw), "const VERSION = '([^']+)'").Groups[1].Value
+          if ($env:GITHUB_REF_NAME -cne "v$version") { throw "The tag is $env:GITHUB_REF_NAME, but VERSION in app/src/MermaiDaC.js is '$version'." }
+
+      - name: Build the page
+        run: |
+          .\app\build-MermaiDaC.bat
+          exit $LASTEXITCODE
+
+      - name: Check that it draws diagrams
+        run: |
+          .\app\check-MermaiDaC.bat
+          exit $LASTEXITCODE
+
+      # Opens the page in Edge and Firefox with all connections recorded, and writes down the result.
+      - name: Check that it needs no connection
+        run: |
+          .\app\check-offline.bat
+          exit $LASTEXITCODE
+
+      - name: Put the record in the summary of this run
+        if: always()
+        run: |
+          $evidence = 'app/dist/MermaiDaC-offline-evidence.md'
+          if (Test-Path $evidence) { Get-Content $evidence -Raw | Add-Content $env:GITHUB_STEP_SUMMARY }
+
+      - name: Make the draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $page = 'app/dist/MermaiDaC.html'
+          $hash = (Get-FileHash $page -Algorithm SHA256).Hash.ToLower()
+          $mermaid = @((Get-Content app/third-party/third-party.json -Raw | ConvertFrom-Json).libraries)[0].version
+          @"
+          Download **MermaiDaC.html** and open it in your browser. It is the whole editor in one file, with Mermaid $mermaid, its plugins and icon packs inside: nothing to install, and no network needed.
+
+          SHA-256 of ``MermaiDaC.html``: ``$hash``
+
+          That it needs no connection is recorded in the summary of the run that built it: $env:RUN
+          "@ | Set-Content notes.md
+
+          # Run again for the same tag: replace the files in the draft, but never in a published release.
+          $existing = gh release view $tag --json isDraft --jq .isDraft 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            if ($existing -ne 'true') { throw "$tag is already published. Use a new version." }
+            gh release upload $tag $page --clobber
+            if ($LASTEXITCODE -eq 0) { gh release edit $tag --notes-file notes.md }
+            exit $LASTEXITCODE
+          }
+          $options = @('--draft', '--verify-tag', '--title', "MermaiDaC $($tag.Substring(1))", '--notes-file', 'notes.md')
+          if ($tag.Contains('-')) { $options += '--prerelease' }   # such as v1.1.0-beta.1
+          gh release create $tag $page @options
+          exit $LASTEXITCODE

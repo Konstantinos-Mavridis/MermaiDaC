@@ -1,0 +1,16 @@
+# Mermaid, downloaded and checked by app/build-MermaiDaC.bat as pinned in app/third-party/third-party.json
+/app/third-party/*
+!/app/third-party/third-party.json
+!/app/third-party/*-notices.txt
+
+# The single-file editor, made by app/build-MermaiDaC.bat
+/app/dist/
+
+# Claude Code settings, kept on this computer only
+/.claude/
+
+# OS and editor files
+Thumbs.db
+desktop.ini
+.DS_Store
+*.swp

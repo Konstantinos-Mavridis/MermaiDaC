@@ -1,0 +1,5 @@
+# Text files are stored and checked out with LF, so a build gives the same page everywhere.
+* text=auto eol=lf
+
+# cmd.exe expects CRLF: keep batch files byte for byte, also in "Download ZIP".
+*.bat -text

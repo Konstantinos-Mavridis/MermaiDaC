@@ -1,0 +1,58 @@
+{
+  "libraries": [
+    {
+      "name": "Mermaid (@mermaid-js/mermaid-max)",
+      "version": "13.0.0",
+      "license": "MIT",
+      "bundled_notices": "mermaid-max-13.0.0-notices.txt",
+      "files": [
+        {
+          "file": "mermaid-max/mermaid-max-13.0.0.tgz",
+          "url": "https://registry.npmjs.org/@mermaid-js/mermaid-max/-/mermaid-max-13.0.0.tgz",
+          "sha256": "0af60999b08582136a20308029c3ee01423801ba984c8684ed93b02cded4dab8",
+          "use": "engine",
+          "unpack": "mermaid-max/13.0.0",
+          "entry": "dist/mermaid-max.esm.min.mjs",
+          "modules": "dist/chunks",
+          "notices": ["LICENSE", "THIRD_PARTY_NOTICES"]
+        }
+      ]
+    },
+    {
+      "name": "Font Awesome Free Solid (@iconify-json/fa7-solid)",
+      "version": "1.2.5",
+      "license": "CC-BY-4.0",
+      "attribution": "Font Awesome Free 7.3.0 Solid icons by Fonticons, Inc. (https://fontawesome.com), licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Packaged as JSON by Iconify.",
+      "files": [
+        { "file": "iconify/fa7-solid-1.2.5.json", "url": "https://cdn.jsdelivr.net/npm/@iconify-json/fa7-solid@1.2.5/icons.json", "sha256": "ad48a3eec6b2e9bdd79fc4c9df04830f06dcb94c7741d2c9d2e5d80f071a1a0a", "use": "icons" }
+      ]
+    },
+    {
+      "name": "Font Awesome Free Regular (@iconify-json/fa7-regular)",
+      "version": "1.2.3",
+      "license": "CC-BY-4.0",
+      "attribution": "Font Awesome Free 7.2.0 Regular icons by Fonticons, Inc. (https://fontawesome.com), licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Packaged as JSON by Iconify.",
+      "files": [
+        { "file": "iconify/fa7-regular-1.2.3.json", "url": "https://cdn.jsdelivr.net/npm/@iconify-json/fa7-regular@1.2.3/icons.json", "sha256": "44f4345f86a40d218a8de41e33191c83646aed1ccd526c2b8e64d7f3e1590768", "use": "icons" }
+      ]
+    },
+    {
+      "name": "Font Awesome Free Brands (@iconify-json/fa7-brands)",
+      "version": "1.2.4",
+      "license": "CC-BY-4.0",
+      "attribution": "Font Awesome Free 7.3.1 Brands icons by Fonticons, Inc. (https://fontawesome.com), licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Brand icons are trademarks of their owners. Packaged as JSON by Iconify.",
+      "files": [
+        { "file": "iconify/fa7-brands-1.2.4.json", "url": "https://cdn.jsdelivr.net/npm/@iconify-json/fa7-brands@1.2.4/icons.json", "sha256": "80a9f95928f8a0b06e7d93e0d1520ec5b424c2ff442b9553d8567a12804b3ee3", "use": "icons" }
+      ]
+    },
+    {
+      "name": "Material Design Icons (@iconify-json/mdi)",
+      "version": "1.2.3",
+      "license": "Apache-2.0",
+      "attribution": "Material Design Icons by Pictogrammers (https://pictogrammers.com, https://github.com/Templarian/MaterialDesign), licensed under the Apache License 2.0, whose text is in Mermaid's notices above. Packaged as JSON by Iconify.",
+      "files": [
+        { "file": "iconify/mdi-1.2.3.json", "url": "https://cdn.jsdelivr.net/npm/@iconify-json/mdi@1.2.3/icons.json", "sha256": "f38bcea6e945f01004384c1dbb66ddb2a538d81b7f6af3cf6b95fc603603833a", "use": "icons" }
+      ]
+    }
+  ]
+}
